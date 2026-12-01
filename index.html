@@ -694,7 +694,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v15.04';
+  TP.VERSION = 'v15.05';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -3863,7 +3863,15 @@ function adgRack(items){
   fileIn.addEventListener('change', guard('cargar archivo', function () { if (fileIn.files[0]) return loadFile(fileIn.files[0]); }));
   ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
   ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
-  drop.addEventListener('drop', guard('soltar archivo', function (e) { var f = e.dataTransfer.files[0]; if (f) return loadFile(f); }));
+  drop.addEventListener('drop', guard('soltar archivo', function (e) { e.stopPropagation(); var f = e.dataTransfer.files[0]; if (f) return loadFile(f); }));
+  // v15.05: soltar el audio en cualquier sitio carga la canción (antes, fuera de la zona, el navegador abría el archivo y se salía de la app)
+  document.addEventListener('dragover', function (e) { if (e.dataTransfer && [].indexOf.call(e.dataTransfer.types, 'Files') >= 0) e.preventDefault(); });
+  document.addEventListener('drop', guard('soltar archivo', function (e) {
+    if (e.defaultPrevented || !e.dataTransfer || !e.dataTransfer.files.length) return;
+    if (e.target && e.target.closest && e.target.closest('#smpDrop, #drop')) return;
+    e.preventDefault(); var f = e.dataTransfer.files[0]; if (!/^(audio|video)\//.test(f.type) && !/\.(wav|mp3|m4a|aac|ogg|flac|aif|aiff|opus|webm)$/i.test(f.name)) return;
+    return loadFile(f);
+  }));
 
   wave = new TP.Wave({
     main: $('wvMain'), ph: $('wvPh'), mini: $('wvMini'), box: $('wv'),
