@@ -319,6 +319,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
         <input type="file" id="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.aif,.aiff">
         <span id="dropTxt"><b>Elige o arrastra un audio</b><br><small>WAV, MP3, M4A, OGG, FLAC… No sale de tu dispositivo.</small></span>
       </label>
+      <div id="urlbox" style="margin:6px 0"></div>
       <div id="waveBox" hidden>
         <div class="tools">
           <button class="btn small" id="zOut" title="Alejar">−</button>
@@ -693,7 +694,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v15.03';
+  TP.VERSION = 'v15.04';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -5289,6 +5290,7 @@ function adgRack(items){
   if(!window.SH||!SH.ui||!SH.ui.menu)return;
   const go=id=>()=>{const d=document.getElementById(id);if(!d)return;if(d.tagName==='DETAILS')d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'});};
   const tabTo=(t,id)=>()=>{document.querySelectorAll('.mt').forEach(b=>{if(b.getAttribute('data-tab')===t)b.click();});setTimeout(go(id),50);};
+try{SH.media.box('#urlbox',{target:'#file',label:'🔗 Cargar enlace'})}catch(e){}   // v15.04: YouTube, SoundCloud… (SH.media)
   SH.ui.menu({
     me:'tonopad',version:()=>TP.VERSION.replace(/^v/,''),button:'#repTop',
     proyecto:[
