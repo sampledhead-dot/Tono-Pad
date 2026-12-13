@@ -162,6 +162,8 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 #fhUI .fh-presets{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 #fhUI .fh-presets select{background:var(--fh-ink);color:var(--fh-orl);border:0;border-radius:6px;padding:9px;font:inherit;font-family:var(--fh-mono);font-weight:700;min-width:180px;flex:1;height:auto}
 @media (max-width:520px){#fhUI .fh-knob{width:80px}#fhUI .fh-knob .lbl{font-size:10px;letter-spacing:.06em}#fhUI .fh-knob svg{width:58px;height:58px}#fhUI .fh-word b{font-size:40px}#fhUI .fh-ico{width:50px;height:50px}}
+#secBoom>summary .bhb{display:inline-block;background:#1f1e1c;color:#f2b43a;border:1px solid #f2b43a;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+#bhKeys{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}#bhKeys button{min-height:44px;padding:0 14px;border-radius:9px;border:1px solid #3a3d43;background:#1b1c1f;color:#e6e3dc;font:700 13px system-ui,sans-serif;cursor:pointer}#bhKeys button.on{background:#f2b43a;color:#111;border-color:#f2b43a}
 #secTape>summary .thb{display:inline-block;background:#1f1e1c;color:#f6d58a;border:1px solid #d9600b;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
 #secFx>summary .fhb{display:inline-block;background:#d9600b;color:#111;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:2px 6px;margin-left:6px;vertical-align:2px}
 
@@ -562,6 +564,15 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
     </div>
   </details>
 
+  <details class="sec" id="secBoom" data-fold="boom">
+    <summary>BoomHead<span class="bhb">BH</span> <small id="boomSum">apagado</small></summary>
+    <div class="in">
+      <div id="bhKeys"><button id="bhOn" title="Activar o quitar BoomHead">OFF</button><button id="bhWho" title="Bancos a los que se aplica">A y B</button></div>
+      <div id="bhHost"></div>
+      <p class="hint" style="margin:10px 2px 0;font-size:13px;opacity:.75">Bus de batería con los mandos y los presets del Drum Buss de Live (mismo sonido que el plugin BoomHead de la MPC Sample): Comp, Drive, Crunch, Damp, Transients y Boom (graves afinados). Va después de FuzzHead y TapeHead, se aplica al sonido de los pads y va en todas las exportaciones; tocar un mando lo activa.</p>
+    </div>
+  </details>
+
   <details class="sec" id="secPads" data-fold="pads" open>
     <summary>5 · Pads <small id="padsSum"></small></summary>
     <div class="in">
@@ -694,7 +705,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v26.12.43';
+  TP.VERSION = 'v26.12.44';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -2643,6 +2654,433 @@ else tpTapeHead(typeof window !== 'undefined' ? window : globalThis);
   root.TapeHeadUI = { mount: mount, KNOBS: KNOBS };
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
+<!--BH:BEGIN motor y panel de BoomHead (copias de BoomHead/web/boomhead.js y bh-ui.js: no editar aquí)-->
+<script>/* BoomHead · motor de sonido en JavaScript (Sampled Head) — v1.0.0
+   Traducción línea a línea de dsp/BoomDSP.h (el motor de los plugins de la MPC Sample), comprobada contra él: mismo sonido.
+   Bus de batería con los mandos del Drum Buss de Ableton Live (no es su código: rehecho y calibrado con renders del real).
+   Uso:
+     var e = BoomHeadDSP.engine(sr); e.set(params); e.process(inL, inR, outL, outR, n)   (Float32Array; puede ser en el sitio)
+     BoomHeadDSP.processBuffers([L, R], sr, params, tailSec) → [L2, R2]   (offline, sin latencia)
+     BoomHeadDSP.workletSource() → texto de un AudioWorkletProcessor «boomhead» (mensajes: {params}, {reset}; manda [bass, out, gr])
+   Parámetros: comp (bool), type 0 Soft/1 Medium/2 Hard, trimDb −40…0, drive 0…1, crunch 0…1, damp 500…20000, transients −1…1,
+   boom 0…1, freq 30…90, force (bool, Force To Note), decay 0…1, audition (bool), outDb −40…3, mix 0…1.
+   Este archivo es el mismo en Tono-Pad, SampledHead App, CrazyHead y la web de BoomHead: si se cambia, copiarlo a todas. */
+function bhBoomHead(root) {
+'use strict';
+var VERSION = '1.0.0';
+var PI = Math.PI;
+function db2lin(d) { return Math.pow(10, d / 20); }
+function lin2db(x) { return 20 * Math.log10(Math.max(x, 1e-12)); }
+function clampd(x, a, b) { return x < a ? a : (x > b ? b : x); }
+function coef(ms, sr) { return ms <= 0 ? 0 : Math.exp(-1 / (ms * 0.001 * sr)); }
+function nearestNote(hz) { return Math.round(69 + 12 * Math.log2(hz / 440)); }
+function noteHz(n) { return 440 * Math.pow(2, (n - 69) / 12); }
+
+var K = {   // constantes medidas (las mismas que Calib de BoomDSP.h)
+  compT: -19.5, compR: 2.84, compKnee: 0, compMakeup: 11.1, compAtt: 1.8, compRel: 490,
+  dg: [[3.27, 13.93, -4.9], [3.27, 11.33, 2.5], [4.74, 7.85, 1.73]], hardShelfF: 115, hardShelf0: 3.5, hardShelf1: 19,
+  crunchDb: 11.4, crunchHP: 55, crunchHPQ: 0.363, crunchLP: 14440, crunchLPQ: 0.3,
+  eqG: -3.487, eqHP: 16.84, eqHPQ: 0.734, eq1f: 150.3, eq1g: 5.935, eq1q: 0.2, eq2f: 619.3, eq2g: -1.981, eq2q: 0.85, eq3f: 3580.5, eq3g: 6.175, eq3q: 0.386,
+  split: 120, boomQ: 75.3, boomSat: 37.35, boomDR: 0.122, boomNorm: 0.2,
+  decayRate: 1.403, decayPow: 2.34, decayFloor: 48, decayHold: 4.07, decayT: 0.137, decayRel: 50.5,
+  trAtt: 0.1, trRel: 11.9, trSlow: 18.6, trHold: 0, trRelN: 0.58, trSlowN: 18.9, trHoldN: 3.05, trAPos: 0.929, trANeg: 0.756, trKPos: 0.349, trKNeg: 0.967, trMaxUp: 24, trMaxDown: 40
+};
+var LP = 0, HP = 1, PEAK = 2, LSHELF = 3;
+function Biquad() { this.b0 = 1; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; }
+Biquad.prototype.set = function (t, f, q, db, sr) {
+  f = clampd(f, 5, 0.49 * sr);
+  var w = 2 * PI * f / sr, c = Math.cos(w), s = Math.sin(w), al = s / (2 * q), A = Math.pow(10, db / 40), B0, B1, B2, A0, A1, A2;
+  if (t === LP) { B0 = (1 - c) / 2; B1 = 1 - c; B2 = B0; A0 = 1 + al; A1 = -2 * c; A2 = 1 - al; }
+  else if (t === HP) { B0 = (1 + c) / 2; B1 = -(1 + c); B2 = B0; A0 = 1 + al; A1 = -2 * c; A2 = 1 - al; }
+  else if (t === PEAK) { B0 = 1 + al * A; B1 = -2 * c; B2 = 1 - al * A; A0 = 1 + al / A; A1 = -2 * c; A2 = 1 - al / A; }
+  else { var alS = s / 2 * Math.sqrt(2), sA = 2 * Math.sqrt(A) * alS;
+    B0 = A * ((A + 1) - (A - 1) * c + sA); B1 = 2 * A * ((A - 1) - (A + 1) * c); B2 = A * ((A + 1) - (A - 1) * c - sA);
+    A0 = (A + 1) + (A - 1) * c + sA; A1 = -2 * ((A - 1) + (A + 1) * c); A2 = (A + 1) + (A - 1) * c - sA; }
+  this.b0 = B0 / A0; this.b1 = B1 / A0; this.b2 = B2 / A0; this.a1 = A1 / A0; this.a2 = A2 / A0;
+};
+Biquad.prototype.run = function (x) { var y = this.b0 * x + this.z1; this.z1 = this.b1 * x - this.a1 * y + this.z2; this.z2 = this.b2 * x - this.a2 * y; return y; };
+Biquad.prototype.reset = function () { this.z1 = this.z2 = 0; };
+function OnePoleLP() { this.b0 = 1; this.a1 = 0; this.x1 = 0; this.y1 = 0; }
+OnePoleLP.prototype.set = function (fc, sr) { var k = Math.tan(PI * clampd(fc, 10, 0.49 * sr) / sr); this.b0 = k / (1 + k); this.a1 = (k - 1) / (1 + k); };
+OnePoleLP.prototype.run = function (x) { var y = this.b0 * (x + this.x1) - this.a1 * this.y1; this.x1 = x; this.y1 = y; return y; };
+OnePoleLP.prototype.reset = function () { this.x1 = this.y1 = 0; };
+function LR4() { this.l1 = new Biquad(); this.l2 = new Biquad(); this.h1 = new Biquad(); this.h2 = new Biquad(); this.lo = 0; this.hi = 0; }
+LR4.prototype.set = function (f, sr) { var q = 0.7071067811865476; this.l1.set(LP, f, q, 0, sr); this.l2.set(LP, f, q, 0, sr); this.h1.set(HP, f, q, 0, sr); this.h2.set(HP, f, q, 0, sr); };
+LR4.prototype.run = function (x) { this.lo = this.l2.run(this.l1.run(x)); this.hi = this.h2.run(this.h1.run(x)); };
+LR4.prototype.reset = function () { this.l1.reset(); this.l2.reset(); this.h1.reset(); this.h2.reset(); };
+var HBA = [0.036681502163648017, 0.2746317593794541, 0.56109896978791948, 0.769741833862266, 0.8922608180038789, 0.962094548378084];
+var HBB = [0.13654762463195771, 0.42313861743656667, 0.6775400499741616, 0.839889624849638, 0.9315419599631839, 0.9878163707328971];
+function APC(c) { this.c = c; this.x1 = new Float64Array(6); this.y1 = new Float64Array(6); }
+APC.prototype.run = function (inp) { var c = this.c, x1 = this.x1, y1 = this.y1; for (var i = 0; i < 6; ++i) { var o = c[i] * (inp - y1[i]) + x1[i]; x1[i] = inp; y1[i] = o; inp = o; } return inp; };
+APC.prototype.reset = function () { this.x1.fill(0); this.y1.fill(0); };
+function sat(v) { return v / Math.sqrt(1 + v * v); }   // el saturador medido
+function Os2() { this.ua = new APC(HBA); this.ub = new APC(HBB); this.da = new APC(HBA); this.db = new APC(HBB); }
+Os2.prototype.run = function (x) { var y0 = sat(this.ua.run(x)), y1 = sat(this.ub.run(x)); return 0.5 * (this.da.run(y1) + this.db.run(y0)); };
+Os2.prototype.reset = function () { this.ua.reset(); this.ub.reset(); this.da.reset(); this.db.reset(); };
+
+var DEFAULTS = { comp: true, type: 1, trimDb: 0, drive: 0.12, crunch: 0.08, damp: 9200, transients: 0.11, boom: 0.25, freq: 50, force: false, decay: 1, audition: false, outDb: 0, mix: 1 };
+function defaults() { var o = {}; for (var k in DEFAULTS) o[k] = DEFAULTS[k]; return o; }
+function boomFreq(p) { var f = clampd(+p.freq || 50, 30, 90); return p.force ? clampd(noteHz(nearestNote(f)), 30, 90) : f; }
+
+function Engine(sr) {
+  this.sr = sr || 48000; this.p = defaults(); this.dirty = true;
+  this.driveG = 1; this.bG = 0.003; this.bR = 0.007; this.bNorm = 1;
+  var mk = function (F) { return [new F(), new F()]; };
+  this.shelf = mk(Biquad); this.crHP = mk(Biquad); this.crLP = mk(Biquad); this.eqHP = mk(Biquad); this.eq1 = mk(Biquad); this.eq2 = mk(Biquad); this.eq3 = mk(Biquad);
+  this.damp = mk(OnePoleLP); this.xo = mk(LR4); this.os = mk(Os2);
+  this.s1 = [0, 0]; this.s2 = [0, 0]; this.meterBass = 0; this.meterOut = 0; this.compGR = 0;
+  this.reset(); this.recalc();
+}
+Engine.prototype.reset = function () {
+  for (var c = 0; c < 2; ++c) { this.shelf[c].reset(); this.crHP[c].reset(); this.crLP[c].reset(); this.os[c].reset(); this.eqHP[c].reset(); this.eq1[c].reset(); this.eq2[c].reset(); this.eq3[c].reset(); this.damp[c].reset(); this.xo[c].reset(); this.s1[c] = this.s2[c] = 0; }
+  this.cEnv = 0; this.trE = this.trS = 0; this.trP = -120; this.dP = -120; this.dE = 0; this.dT = 0; this.meterBass = this.meterOut = this.compGR = 0;
+};
+// params: objeto con los nombres de arriba (los que falten se quedan como estaban)
+Engine.prototype.set = function (np) {
+  var p = this.p, o = { damp: p.damp, type: p.type, drive: p.drive, freq: boomFreq(p), decay: p.decay };
+  for (var k in np) if (k in DEFAULTS) p[k] = typeof DEFAULTS[k] === 'boolean' ? !!np[k] : +np[k];
+  if (p.damp !== o.damp || p.type !== o.type || p.drive !== o.drive || boomFreq(p) !== o.freq || p.decay !== o.decay) this.dirty = true;
+  if (this.dirty) this.recalc();
+};
+Engine.prototype.recalc = function () {
+  var p = this.p, sr = this.sr; this.dirty = false;
+  var t = Math.max(0, Math.min(2, Math.round(p.type))), d = clampd(p.drive, 0, 1), g = K.dg[t];
+  this.driveG = db2lin(g[0] + g[1] * d + g[2] * d * d);
+  for (var c = 0; c < 2; ++c) {
+    this.shelf[c].set(LSHELF, K.hardShelfF, 0.707, K.hardShelf0 + (K.hardShelf1 - K.hardShelf0) * d, sr);
+    this.crHP[c].set(HP, K.crunchHP, K.crunchHPQ, 0, sr); this.crLP[c].set(LP, K.crunchLP, K.crunchLPQ, 0, sr);
+    this.eqHP[c].set(HP, K.eqHP, K.eqHPQ, 0, sr); this.eq1[c].set(PEAK, K.eq1f, K.eq1q, K.eq1g, sr);
+    this.eq2[c].set(PEAK, K.eq2f, K.eq2q, K.eq2g, sr); this.eq3[c].set(PEAK, K.eq3f, K.eq3q, K.eq3g, sr);
+    this.damp[c].set(clampd(p.damp, 500, 20000), sr); this.xo[c].set(K.split, sr);
+  }
+  this.bG = Math.tan(PI * boomFreq(p) / sr); this.bR = 1 / (2 * K.boomQ) + K.boomDR * Math.pow(1 - clampd(p.decay, 0, 1), K.decayPow);
+  this.bNorm = Math.pow(1 / (2 * K.boomQ * this.bR), K.boomNorm);
+};
+Engine.prototype.process = function (inL, inR, outL, outR, n) {
+  var p = this.p, sr = this.sr;
+  var trim = db2lin(clampd(p.trimDb, -70, 0)), out = db2lin(clampd(p.outDb, -40, 3)), mix = clampd(p.mix, 0, 1);
+  var crG = db2lin(K.crunchDb * clampd(p.crunch, 0, 1)) - 1, eqG = db2lin(K.eqG);
+  var tr = clampd(p.transients, -1, 1), bm = clampd(p.boom, 0, 1), dec = clampd(p.decay, 0, 1);
+  var hard = Math.round(p.type) === 2, comp = !!p.comp, aud = !!p.audition;
+  var cA = coef(K.compAtt, sr), cR = coef(K.compRel, sr), tN = tr < 0;
+  var eA = coef(K.trAtt, sr), eR = coef(tN ? K.trRelN : K.trRel, sr), sA = coef(tN ? K.trSlowN : K.trSlow, sr), trHoldDrop = (tN ? K.trHoldN : K.trHold) / sr;
+  var dSlope = K.decayRate * Math.pow(1 - dec, K.decayPow), dR = coef(K.decayRel, sr), dHoldDrop = K.decayHold / sr;
+  var driveG = this.driveG, bG = this.bG, bR = this.bR, bNorm = this.bNorm, sv = K.boomSat;
+  var shelf = this.shelf, crHP = this.crHP, crLP = this.crLP, os = this.os, eqHP = this.eqHP, eq1 = this.eq1, eq2 = this.eq2, eq3 = this.eq3, damp = this.damp, xo = this.xo, s1 = this.s1, s2 = this.s2;
+  var den = 1 + 2 * bR * bG + bG * bG, pkB = 0, pkO = 0, cEnv = this.cEnv, compGR = this.compGR;
+  var lo0, lo1, hi0, hi1, bo0, bo1, c, i;
+  var T = K.compT, KN = K.compKnee, cs = 1 - 1 / K.compR, mk = K.compMakeup;
+  for (i = 0; i < n; ++i) {
+    var d0 = inL[i], d1 = inR[i];
+    var x0 = d0 * trim, x1 = d1 * trim;
+    if (comp) {   // 1) Comp de pico, estéreo enlazado
+      var lev = Math.max(Math.abs(x0), Math.abs(x1));
+      cEnv = lev > cEnv ? lev + cA * (cEnv - lev) : lev + cR * (cEnv - lev);
+      var L = lin2db(cEnv), gr = 0;
+      if (L > T + KN / 2) gr = (L - T) * cs; else if (L > T - KN / 2) { var z = L - T + KN / 2; gr = cs * z * z / (2 * KN); }
+      compGR = Math.max(compGR * 0.9999, gr);
+      var gc = db2lin(mk - gr); x0 *= gc; x1 *= gc;
+    }
+    // 2) Drive + Crunch + saturador (×2), 3) ecualización propia y Damp, 4) bandas
+    for (c = 0; c < 2; ++c) {
+      var v = (c ? x1 : x0) * driveG;
+      if (hard) v = shelf[c].run(v);
+      if (crG > 0) v += crG * crLP[c].run(crHP[c].run(v));
+      var y = os[c].run(v);
+      y = damp[c].run(eq3[c].run(eq2[c].run(eq1[c].run(eqHP[c].run(y * eqG)))));
+      xo[c].run(y);
+      // 5) Boom: paso alto resonante (SVF) con el estado saturado
+      var vv = xo[c].lo;
+      var h = (vv - (2 * bR + bG) * s1[c] - s2[c]) / den;
+      var b = bG * h + s1[c]; s1[c] = sv * Math.tanh((bG * h + b) / sv);
+      var l = bG * b + s2[c]; s2[c] = bG * b + l;
+      var bo = h * bNorm, lo = vv + bm * (bo - vv);
+      if (c) { lo1 = lo; bo1 = bo; hi1 = xo[c].hi; } else { lo0 = lo; bo0 = bo; hi0 = xo[c].hi; }
+    }
+    // 6) Decay: expansor relativo al pico del golpe en los graves
+    if (dSlope > 0) {
+      var e = Math.max(Math.abs(lo0), Math.abs(lo1));
+      this.dE = e > this.dE ? e : e + dR * (this.dE - e);
+      var Ld = lin2db(this.dE + 1e-9);
+      this.dP = Ld > this.dP ? Ld : this.dP - dHoldDrop;
+      this.dT = Math.min(K.decayFloor, Math.max(0, this.dP - Ld - K.decayT) * dSlope);
+      var gd = db2lin(-this.dT); lo0 *= gd; lo1 *= gd; bo0 *= gd; bo1 *= gd;
+    }
+    // 7) Transients (por encima del corte)
+    if (tr !== 0) {
+      var et = Math.max(Math.abs(hi0), Math.abs(hi1));
+      this.trE = et > this.trE ? et + eA * (this.trE - et) : et + eR * (this.trE - et);
+      this.trS = this.trE > this.trS ? this.trE + sA * (this.trS - this.trE) : this.trE;
+      var eDb = lin2db(this.trE + 1e-9), sDb = lin2db(this.trS + 1e-9);
+      this.trP = eDb > this.trP ? eDb : this.trP - trHoldDrop;
+      var att = Math.max(0, eDb - sDb), depth = Math.max(0, this.trP - eDb);
+      var gdb = tr > 0 ? tr * (K.trAPos * att + K.trKPos * depth) : -tr * (K.trANeg * att - K.trKNeg * depth);
+      gdb = clampd(gdb, -K.trMaxDown, K.trMaxUp);
+      var gt = db2lin(gdb); hi0 *= gt; hi1 *= gt;
+    }
+    // 8) suma, Output, recorte y Dry/Wet
+    var w0 = aud ? bm * bo0 : lo0 + hi0, w1 = aud ? bm * bo1 : lo1 + hi1;
+    w0 = clampd(w0 * out, -1, 1); w1 = clampd(w1 * out, -1, 1);
+    pkB = Math.max(pkB, Math.abs(lo0), Math.abs(lo1));
+    var o0 = d0 + mix * (w0 - d0), o1 = d1 + mix * (w1 - d1);
+    pkO = Math.max(pkO, Math.abs(o0), Math.abs(o1));
+    outL[i] = o0; outR[i] = o1;
+  }
+  this.cEnv = cEnv; this.compGR = compGR;
+  var fall = Math.pow(coef(300, sr), n);
+  this.meterBass = Math.max(pkB, this.meterBass * fall); this.meterOut = Math.max(pkO, this.meterOut * fall);
+};
+
+// Offline: canales (1 o 2 Float32Array) → [L, R] procesados. tailSec: segundos de cola añadidos (para el Boom).
+function processBuffers(chans, sr, params, tailSec, onProgress) {
+  var L = chans[0], R = chans[1] || chans[0], n0 = L.length, n = n0 + Math.round((tailSec || 0) * sr);
+  var e = new Engine(sr); e.set(params || {});
+  var oL = new Float32Array(n), oR = new Float32Array(n), BL = 4096, iL = new Float32Array(BL), iR = new Float32Array(BL);
+  for (var i = 0; i < n; i += BL) {
+    var m = Math.min(BL, n - i);
+    for (var k = 0; k < m; k++) { var j = i + k; iL[k] = j < n0 ? L[j] : 0; iR[k] = j < n0 ? R[j] : 0; }
+    e.process(iL, iR, oL.subarray(i, i + m), oR.subarray(i, i + m), m);
+    if (onProgress && (i & 0x3ffff) === 0) onProgress(i / n);
+  }
+  return [oL, oR];
+}
+// Procesador para AudioWorklet (texto). Incluye este mismo archivo.
+function workletSource() {
+  return '(' + bhBoomHead.toString() + ')(globalThis);\n' +
+    'class BoomHeadProc extends AudioWorkletProcessor {\n' +
+    '  constructor(o) { super(); this.e = new BoomHeadDSP.Engine(sampleRate); if (o && o.processorOptions && o.processorOptions.params) this.e.set(o.processorOptions.params); this.n = 0; this.byp = false;\n' +
+    '    this.port.onmessage = m => { const d = m.data || {}; if (d.params) this.e.set(d.params); if (d.reset) this.e.reset(); if ("bypass" in d) this.byp = !!d.bypass; }; }\n' +
+    '  process(ins, outs) { const i = ins[0], o = outs[0]; if (!o || !o.length) return true; const n = o[0].length;\n' +
+    '    const L = i && i[0] ? i[0] : null, R = i && i[1] ? i[1] : L, oR = o[1] || o[0];\n' +
+    '    if (!L) { const z = new Float32Array(n); this.e.process(z, z, o[0], oR, n); }\n' +
+    '    else if (this.byp) { o[0].set(L); if (o[1]) o[1].set(R); }\n' +
+    '    else this.e.process(L, R, o[0], oR, n);\n' +
+    '    if ((this.n += n) > 2048) { this.n = 0; this.port.postMessage([this.e.meterBass, this.e.meterOut, this.e.compGR]); }\n' +
+    '    return true; } }\n' +
+    'registerProcessor("boomhead", BoomHeadProc);';
+}
+var PRESETS = [   // «Inicio» (valores de fábrica) + los 22 presets del Drum Buss del usuario (Trim y Output en dB)
+  {"name":"Inicio","p":{"comp":true,"type":1,"trimDb":0.0,"drive":0.12,"crunch":0.08,"damp":9200.0,"transients":0.11,"boom":0.25,"freq":50.0,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Bonzo on the Dials","p":{"comp":true,"type":1,"trimDb":0.0,"drive":0.3889,"crunch":0.5,"damp":20000.0,"transients":0.0,"boom":0.0,"freq":48.999,"decay":1.0,"outDb":-5.15,"mix":1.0}},
+  {"name":"Boom in A","p":{"comp":false,"type":0,"trimDb":-3.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.0,"boom":0.45,"freq":55.0,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Boom in C","p":{"comp":false,"type":0,"trimDb":-3.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.0,"boom":0.45,"freq":65.406,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Boom in D","p":{"comp":false,"type":0,"trimDb":-4.37,"drive":0.2,"crunch":0.1905,"damp":6021.8,"transients":-0.2063,"boom":0.7857,"freq":36.708,"decay":0.8359,"outDb":0.0,"mix":1.0}},
+  {"name":"Boom in E","p":{"comp":false,"type":0,"trimDb":-3.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.0,"boom":0.45,"freq":41.203,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Boom in G","p":{"comp":false,"type":0,"trimDb":-3.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.0,"boom":0.45,"freq":48.999,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Compression Gate","p":{"comp":true,"type":2,"trimDb":-12.0,"drive":0.4524,"crunch":0.0,"damp":20000.0,"transients":-0.454,"boom":0.0,"freq":48.999,"decay":1.0,"outDb":-4.0,"mix":1.0}},
+  {"name":"Crisp Boom in C","p":{"comp":true,"type":1,"trimDb":-29.82,"drive":0.8254,"crunch":0.9206,"damp":15823.8,"transients":-0.6667,"boom":0.8254,"freq":64.617,"decay":0.6484,"outDb":0.0,"mix":1.0}},
+  {"name":"Crisp Comp in G","p":{"comp":true,"type":1,"trimDb":-10.62,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":1.0,"boom":0.1825,"freq":48.999,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Drum Pumper","p":{"comp":true,"type":0,"trimDb":-6.0,"drive":0.0,"crunch":0.5,"damp":20000.0,"transients":0.746,"boom":0.0,"freq":48.999,"decay":1.0,"outDb":-5.15,"mix":1.0}},
+  {"name":"Drum Sharpener","p":{"comp":false,"type":0,"trimDb":-3.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.5238,"boom":0.0,"freq":50.0,"decay":1.0,"outDb":-2.0,"mix":1.0}},
+  {"name":"Drum Softener","p":{"comp":false,"type":0,"trimDb":-9.0,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":-0.5714,"boom":0.0,"freq":50.0,"decay":1.0,"outDb":1.0,"mix":1.0}},
+  {"name":"Fat & Ruff in E","p":{"comp":false,"type":2,"trimDb":-10.94,"drive":0.6984,"crunch":0.0,"damp":9200.0,"transients":0.381,"boom":0.6349,"freq":41.203,"decay":1.0,"outDb":0.0,"mix":1.0}},
+  {"name":"Full Boom in E","p":{"comp":true,"type":2,"trimDb":-17.5,"drive":0.6032,"crunch":0.5317,"damp":8810.8,"transients":0.4921,"boom":1.0,"freq":41.062,"decay":1.0,"outDb":-2.55,"mix":1.0}},
+  {"name":"Instant Mayhem","p":{"comp":true,"type":2,"trimDb":-6.0,"drive":0.66,"crunch":0.66,"damp":5356.3,"transients":0.6562,"boom":0.0,"freq":50.0,"decay":1.0,"outDb":-5.15,"mix":1.0}},
+  {"name":"Muffled Crunch in E","p":{"comp":false,"type":0,"trimDb":-9.37,"drive":0.5635,"crunch":1.0,"damp":970.2,"transients":0.4762,"boom":0.5238,"freq":41.203,"decay":0.8828,"outDb":0.0,"mix":1.0}},
+  {"name":"Punch Bass in G","p":{"comp":false,"type":2,"trimDb":-10.94,"drive":0.0,"crunch":0.0,"damp":20000.0,"transients":0.6349,"boom":0.7857,"freq":48.999,"decay":0.9153,"outDb":0.0,"mix":1.0}},
+  {"name":"Punch Boom in A","p":{"comp":true,"type":2,"trimDb":-30.45,"drive":0.5873,"crunch":0.4444,"damp":6021.8,"transients":0.7778,"boom":0.5238,"freq":65.183,"decay":0.8516,"outDb":0.0,"mix":1.0}},
+  {"name":"Punchy Driven","p":{"comp":true,"type":2,"trimDb":-15.0,"drive":0.4127,"crunch":0.381,"damp":9072.6,"transients":-0.7143,"boom":0.3413,"freq":65.406,"decay":0.1094,"outDb":-2.92,"mix":1.0}},
+  {"name":"Squeeze & Drive in G","p":{"comp":true,"type":2,"trimDb":-20.62,"drive":0.7578,"crunch":0.4444,"damp":9200.0,"transients":0.5556,"boom":0.8333,"freq":48.999,"decay":0.1406,"outDb":0.0,"mix":1.0}},
+  {"name":"Transient Shaping Enhance","p":{"comp":true,"type":0,"trimDb":-10.0,"drive":0.5,"crunch":0.2381,"damp":13669.0,"transients":0.2063,"boom":0.1587,"freq":74.291,"decay":0.2891,"outDb":-3.66,"mix":1.0}},
+  {"name":"Transient Shift Decay","p":{"comp":true,"type":1,"trimDb":0.0,"drive":0.0952,"crunch":0.0,"damp":8810.8,"transients":0.6984,"boom":0.1905,"freq":82.406,"decay":0.9297,"outDb":-4.78,"mix":1.0}}
+];
+root.BoomHeadDSP = { VERSION: VERSION, Engine: Engine, engine: function (sr) { return new Engine(sr); }, processBuffers: processBuffers, workletSource: workletSource,
+  defaults: defaults, DEFAULTS: DEFAULTS, PRESETS: PRESETS, K: K, boomFreq: boomFreq, nearestNote: nearestNote, noteHz: noteHz, sat: sat };
+return root.BoomHeadDSP;
+}
+if (typeof module !== 'undefined' && module.exports) module.exports = bhBoomHead({});
+else bhBoomHead(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>/* BoomHead · interfaz web (Sampled Head) — v1.0.0. Necesita boomhead.js (BoomHeadDSP).
+   Panel con las tres columnas del Drum Buss: entrada y Drive · Crunch, Damp y Transients · Boom con medidores.
+   Uso:
+     var ui = BoomHeadUI.mount(contenedor, { params, onChange(p), presetName });   ui.params · ui.presetName · ui.set(p) · ui.meters([bass, out, gr])
+     var node = await BoomHeadUI.createNode(ctx, onMeters);   node.setParams(p) · node.setBypass(b)   (AudioWorkletNode, estéreo)
+     var [L, R] = await BoomHeadUI.renderOffline(canales, sr, params, colaSeg, onProgress)   (en un Worker; si no hay, en el hilo principal)
+   Es el mismo archivo en Tono-Pad, SampledHead App, CrazyHead y la web de BoomHead: si se cambia, copiarlo a todas. */
+(function (G) {
+'use strict';
+var D = G.BoomHeadDSP;
+var CSS = '\
+.bhui{--bhp:#26282c;--bhw:#151619;--bhg:#34373d;--bht:#e6e3dc;--bhd:#8d8a84;--bha:#f2b43a;--bho:#ff8a2a;color:var(--bht);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}\
+.bhui *{box-sizing:border-box}\
+.bhui .bhtop{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}\
+.bhui select{min-height:44px;border-radius:8px;background:#1b1c1f;color:var(--bht);border:1px solid #3a3d43;padding:0 8px;font-size:14px;max-width:100%;flex:1;min-width:180px}\
+.bhui .bhdev{display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:10px}\
+.bhui .bhcol{background:var(--bhp);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:10px;min-width:0}\
+.bhui h5{margin:0;font-size:12px;letter-spacing:2px;color:var(--bha);font-weight:700}\
+.bhui .bhk{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:8px}\
+.bhui .bhkn{display:flex;flex-direction:column;align-items:center;gap:3px;user-select:none;-webkit-user-select:none;touch-action:none;cursor:ns-resize}\
+.bhui .bhkn svg{width:54px;height:54px}\
+.bhui .bhkn .l{font-size:11px;letter-spacing:1.2px;color:var(--bhd);text-transform:uppercase}\
+.bhui .bhkn .v{font:12px ui-monospace,Menlo,Consolas,monospace}\
+.bhui .bhseg{display:flex;gap:4px}\
+.bhui .bhseg button{flex:1;min-height:40px;border-radius:6px;border:0;background:var(--bhw);color:var(--bhd);font-size:12px;letter-spacing:1px;cursor:pointer}\
+.bhui .bhseg button.on{background:var(--bha);color:#111}\
+.bhui .bht{display:inline-flex;align-items:center;gap:8px;min-height:40px;cursor:pointer;font-size:12px;letter-spacing:1.5px;color:var(--bhd);background:none;border:0;padding:0}\
+.bhui .bht i{width:14px;height:14px;border-radius:50%;background:#4a3f28;display:inline-block}\
+.bhui .bht.on{color:var(--bht)}.bhui .bht.on i{background:var(--bha);box-shadow:0 0 8px var(--bha)}\
+.bhui canvas{width:100%;background:var(--bhw);border-radius:6px;display:block}\
+.bhui .bhbr{display:flex;align-items:flex-end;gap:12px}\
+.bhui .bhhz{font-size:32px;font-weight:700;line-height:1}\
+.bhui .bhnt{color:var(--bhd);font-size:14px}.bhui .bhnt.on{color:var(--bha)}\
+.bhui .bhm{display:flex;gap:10px;margin-left:auto}\
+.bhui .bhm>div>div{width:12px;height:80px;background:var(--bhw);border-radius:3px;position:relative;overflow:hidden}\
+.bhui .bhm b{position:absolute;left:0;right:0;bottom:0;height:0}\
+.bhui .bhm span{display:block;font-size:10px;color:var(--bhd);text-align:center}\
+.bhui .bhtabs{display:none}\
+@media (max-width:760px){.bhui .bhdev{grid-template-columns:1fr}.bhui .bhcol{display:none}.bhui .bhcol.show{display:flex}\
+.bhui .bhtabs{display:flex;gap:4px;margin-bottom:8px}.bhui .bhtabs button{flex:1;min-height:44px;border:0;border-radius:8px;background:#1b1c1f;color:var(--bhd);font-size:14px}\
+.bhui .bhtabs button.on{background:var(--bha);color:#111}}\
+';
+function pct(v) { return Math.round(v * 100) + '%'; }
+function hz(v) { return v >= 1000 ? (v / 1000).toFixed(2) + ' kHz' : Math.round(v) + ' Hz'; }
+function sdb(v) { return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
+var KN = {
+  trimDb: { lab: 'Trim', min: -40, max: 0, fmt: sdb, col: 0 },
+  drive: { lab: 'Drive', min: 0, max: 1, fmt: pct, col: 0 },
+  crunch: { lab: 'Crunch', min: 0, max: 1, fmt: pct, col: 1 },
+  damp: { lab: 'Damp', min: 500, max: 20000, log: true, fmt: hz, col: 1 },
+  transients: { lab: 'Transients', min: -1, max: 1, bip: true, fmt: function (v) { return (v > 0 ? '+' : '') + Math.round(v * 100) + '%'; }, col: 1 },
+  outDb: { lab: 'Output', min: -40, max: 3, fmt: sdb, col: 1 },
+  mix: { lab: 'Dry/Wet', min: 0, max: 1, fmt: pct, col: 1 },
+  boom: { lab: 'Boom', min: 0, max: 1, fmt: pct, col: 2 },
+  freq: { lab: 'Freq', min: 30, max: 90, fmt: function (v) { return v.toFixed(1) + ' Hz'; }, col: 2 },
+  decay: { lab: 'Decay', min: 0, max: 1, fmt: pct, col: 2 }
+};
+var NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function toN(d, v) { return d.log ? Math.log(v / d.min) / Math.log(d.max / d.min) : (v - d.min) / (d.max - d.min); }
+function fromN(d, n) { n = Math.min(1, Math.max(0, n)); return d.log ? d.min * Math.pow(d.max / d.min, n) : d.min + n * (d.max - d.min); }
+function arc(a0, a1, r) { var p = function (a) { return [27 + r * Math.sin(a), 27 - r * Math.cos(a)]; }, s = p(a0), e = p(a1); return 'M' + s[0] + ' ' + s[1] + ' A' + r + ' ' + r + ' 0 ' + (a1 - a0 > Math.PI ? 1 : 0) + ' 1 ' + e[0] + ' ' + e[1]; }
+var uid = 0;
+
+function mount(root, opts) {
+  opts = opts || {};
+  if (!document.getElementById('bhui-css')) { var st = document.createElement('style'); st.id = 'bhui-css'; st.textContent = CSS; document.head.appendChild(st); }
+  var id = 'bh' + (++uid), P = Object.assign(D.defaults(), opts.params || {}), self = { params: P, presetName: opts.presetName || 'Inicio' };
+  var opt = D.PRESETS.map(function (p, i) { return '<option value="' + i + '">' + String(i + 1).padStart(2, '0') + ' · ' + p.name + '</option>'; }).join('');
+  root.innerHTML = '<div class="bhui" id="' + id + '">' +
+    '<div class="bhtop"><select aria-label="Preset de BoomHead">' + opt + '<option value="-1" hidden>(editado)</option></select></div>' +
+    '<div class="bhtabs"><button class="on" data-t="0">Drive</button><button data-t="1">Tono</button><button data-t="2">Boom</button></div>' +
+    '<div class="bhdev">' +
+    '<div class="bhcol show" data-c="0"><h5>ENTRADA Y DRIVE</h5><button class="bht" data-b="comp"><i></i>COMP</button>' +
+    '<div class="bhseg"><button data-v="0">SOFT</button><button data-v="1">MEDIUM</button><button data-v="2">HARD</button></div>' +
+    '<canvas class="cv0" width="300" height="130"></canvas><div class="bhk k0"></div></div>' +
+    '<div class="bhcol" data-c="1"><h5>CRUNCH · DAMP · TRANSIENTS</h5><canvas class="cv1" width="400" height="140"></canvas><div class="bhk k1"></div></div>' +
+    '<div class="bhcol" data-c="2"><h5>BOOM</h5><div class="bhbr"><div><div class="bhhz">50.0</div><div class="bhnt">HZ</div></div>' +
+    '<div class="bhm"><div><div><b class="mb" style="background:var(--bho)"></b></div><span>BASS</span></div><div><div><b class="mo" style="background:#7fd36b"></b></div><span>OUT</span></div></div></div>' +
+    '<div style="display:flex;gap:14px;flex-wrap:wrap"><button class="bht" data-b="force"><i></i>FORCE TO NOTE</button><button class="bht" data-b="audition"><i></i>SOLO BOOM</button></div>' +
+    '<div class="bhk k2"></div></div></div></div>';
+  var R = root.querySelector('#' + id), q = function (s) { return R.querySelector(s); }, sel = q('select'), kn = {};
+  function changed(fromPreset) {
+    if (!fromPreset) { self.presetName = (self.presetName || '').replace(/ \*$/, '') + ' *'; sel.value = '-1'; }
+    draw(); if (opts.onChange) opts.onChange(P);
+  }
+  Object.keys(KN).forEach(function (k) {
+    var d = KN[k], el = document.createElement('div'); el.className = 'bhkn'; el.title = 'Arrastra arriba o abajo · doble clic: valor de fábrica';
+    el.innerHTML = '<svg viewBox="0 0 54 54"><path d="' + arc(-2.36, 2.36, 21) + '" stroke="#3a3d43" stroke-width="4" fill="none" stroke-linecap="round"/><path class="a" stroke="' + (d.col === 2 ? '#ff8a2a' : '#f2b43a') + '" stroke-width="4" fill="none" stroke-linecap="round"/><circle cx="27" cy="27" r="13" fill="#9c9a96" stroke="#1b1c1f" stroke-width="2"/><line class="p" x1="27" y1="27" x2="27" y2="17" stroke="#111" stroke-width="3" stroke-linecap="round"/></svg><div class="l">' + d.lab + '</div><div class="v"></div>';
+    q('.k' + d.col).appendChild(el); kn[k] = el;
+    var sy = 0, sn = 0, drag = false;
+    el.addEventListener('pointerdown', function (ev) { drag = true; try { el.setPointerCapture(ev.pointerId); } catch (e) {} sy = ev.clientY; sn = toN(d, P[k]); ev.preventDefault(); });
+    el.addEventListener('pointermove', function (ev) { if (!drag) return; P[k] = fromN(d, sn + (sy - ev.clientY) * (ev.shiftKey ? 0.001 : 0.005)); changed(); });
+    el.addEventListener('pointerup', function () { drag = false; }); el.addEventListener('pointercancel', function () { drag = false; });
+    el.addEventListener('dblclick', function () { P[k] = D.DEFAULTS[k]; changed(); });
+    el.addEventListener('wheel', function (ev) { ev.preventDefault(); P[k] = fromN(d, toN(d, P[k]) - Math.sign(ev.deltaY) * 0.01); changed(); }, { passive: false });
+  });
+  R.querySelectorAll('.bht').forEach(function (b) { b.onclick = function () { P[b.dataset.b] = !P[b.dataset.b]; changed(); }; });
+  R.querySelectorAll('.bhseg button').forEach(function (b) { b.onclick = function () { P.type = +b.dataset.v; changed(); }; });
+  R.querySelectorAll('.bhtabs button').forEach(function (b) { b.onclick = function () {
+    R.querySelectorAll('.bhtabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+    R.querySelectorAll('.bhcol').forEach(function (c) { c.classList.toggle('show', c.dataset.c === b.dataset.t); }); }; });
+  sel.onchange = function () { var i = +sel.value; if (i >= 0) loadPreset(i); };
+  function loadPreset(i) { var pr = D.PRESETS[i]; if (!pr) return; Object.assign(P, D.defaults(), pr.p, { force: false, audition: false }); self.presetName = pr.name; sel.value = String(i); changed(true); }
+  function draw() {
+    Object.keys(KN).forEach(function (k) {
+      var d = KN[k], el = kn[k], a = -2.36 + 4.72 * toN(d, P[k]), from = d.bip ? 0 : -2.36;
+      el.querySelector('.a').setAttribute('d', Math.abs(a - from) < 0.02 ? '' : arc(Math.min(a, from), Math.max(a, from), 21));
+      el.querySelector('.p').setAttribute('x2', 27 + 10 * Math.sin(a)); el.querySelector('.p').setAttribute('y2', 27 - 10 * Math.cos(a));
+      el.querySelector('.v').textContent = d.fmt(P[k]);
+    });
+    R.querySelectorAll('.bht').forEach(function (b) { b.classList.toggle('on', !!P[b.dataset.b]); });
+    R.querySelectorAll('.bhseg button').forEach(function (b) { b.classList.toggle('on', +b.dataset.v === Math.round(P.type)); });
+    var f = D.boomFreq(P), nn = D.nearestNote(f);
+    q('.bhhz').textContent = f.toFixed(1); q('.bhnt').textContent = 'HZ · ' + NOTES[(nn % 12 + 12) % 12] + (Math.floor(nn / 12) - 1); q('.bhnt').classList.toggle('on', !!P.force);
+    curve(); resp();
+  }
+  function curve() {
+    var c = q('.cv0'), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    g.strokeStyle = '#34373d'; g.lineWidth = 1; g.beginPath(); g.moveTo(W / 2, 0); g.lineTo(W / 2, H); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+    var t = D.K.dg[Math.round(P.type)], dd = P.drive, G2 = Math.pow(10, (t[0] + t[1] * dd + t[2] * dd * dd + P.trimDb) / 20);
+    g.strokeStyle = '#ff8a2a'; g.lineWidth = 3; g.beginPath();
+    for (var i = 0; i <= W; i++) { var x = -1 + 2 * i / W, Y = H / 2 - D.sat(x * G2) * (H / 2 - 8); i ? g.lineTo(i, Y) : g.moveTo(i, Y); }
+    g.stroke(); g.fillStyle = '#8d8a84'; g.font = '12px system-ui'; g.fillText('DRIVE ' + ['SOFT', 'MEDIUM', 'HARD'][Math.round(P.type)], 8, 16);
+  }
+  function resp() {
+    var c = q('.cv1'), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    var fx = function (f) { return W * Math.log(f / 20) / Math.log(1000); }, mid = H * 0.55, sc = (H * 0.45 - 4) / 18;
+    g.strokeStyle = '#34373d'; g.lineWidth = 1; g.beginPath(); [100, 1000, 10000].forEach(function (f) { g.moveTo(fx(f), 0); g.lineTo(fx(f), H); }); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
+    g.fillStyle = '#8d8a84'; g.font = '11px system-ui'; g.fillText('100', fx(100) + 3, H - 5); g.fillText('1k', fx(1000) + 3, H - 5); g.fillText('10k', fx(10000) + 3, H - 5);
+    var bf = D.boomFreq(P), qb = 1 + 7 * P.decay;
+    g.strokeStyle = '#f2b43a'; g.lineWidth = 3; g.beginPath();
+    for (var i = 0; i <= W; i++) {
+      var f = 20 * Math.pow(1000, i / W);
+      var db = -10 * Math.log10(1 + Math.pow(f / P.damp, 2)) + 11.4 * P.crunch * Math.exp(-Math.pow(Math.log(f / 1200) / 1.9, 2)) + 14 * P.boom / (1 + Math.pow(qb * (f / bf - bf / f), 2));
+      if (P.boom > 0 && f < bf) db -= 6 * P.boom * Math.log2(bf / f);
+      db = Math.max(-18, Math.min(18, db)); var Y = mid - db * sc; i ? g.lineTo(i, Y) : g.moveTo(i, Y);
+    }
+    g.stroke();
+    var tw = W * 0.4, tx = W - tw - 8, ty = 10; g.fillStyle = '#26282c'; g.fillRect(tx, ty, tw, 8);
+    g.fillStyle = P.transients >= 0 ? '#f2b43a' : '#6fa8dc'; g.fillRect(tx + tw / 2, ty + 1, P.transients * tw / 2, 6);
+    g.fillStyle = '#8d8a84'; g.fillText('TRANSIENTS', tx - 76, ty + 8);
+  }
+  function mp(lin) { var d = 20 * Math.log10(Math.max(lin, 1e-6)); return Math.max(0, Math.min(100, (d + 48) / 48 * 100)); }
+  self.meters = function (m) { q('.mb').style.height = mp(m[0]) + '%'; q('.mo').style.height = mp(m[1]) + '%'; q('.mo').style.background = m[1] > 0.999 ? '#ff4a3a' : '#7fd36b'; };
+  self.set = function (p, name) { Object.assign(P, p); if (name) self.presetName = name; var i = D.PRESETS.findIndex(function (x) { return x.name === self.presetName; }); sel.value = String(i); draw(); };
+  self.loadPreset = loadPreset;
+  var pi = D.PRESETS.findIndex(function (x) { return x.name === self.presetName; }); sel.value = String(pi);
+  draw();
+  return self;
+}
+
+/* ---- en vivo (AudioWorklet) ---- */
+function addModule(ctx, code) {
+  return ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'application/javascript' }))).catch(function (e) {
+    // abierto como archivo (file://): el blob no vale, el data: sí
+    return ctx.audioWorklet.addModule('data:application/javascript;base64,' + btoa(unescape(encodeURIComponent(code))));
+  });
+}
+function createNode(ctx, onMeters, params) {
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.reject(new Error('Este navegador no tiene AudioWorklet'));
+  if (!ctx.__bhReady) ctx.__bhReady = addModule(ctx, D.workletSource());
+  return ctx.__bhReady.then(function () {
+    var n = new AudioWorkletNode(ctx, 'boomhead', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { params: params || null } });
+    n.setParams = function (p) { n.port.postMessage({ params: p }); };
+    n.setBypass = function (b) { n.port.postMessage({ bypass: !!b }); };
+    n.resetDsp = function () { n.port.postMessage({ reset: true }); };
+    if (onMeters) n.port.onmessage = function (m) { onMeters(m.data); };
+    return n;
+  });
+}
+/* ---- offline (Worker) ---- */
+function renderOffline(chans, sr, params, tailSec, onProgress) {
+  var L = chans[0], R = chans[1] || chans[0];
+  return new Promise(function (ok, ko) {
+    var w = null;
+    try {
+      var src = '(' + G.bhBoomHeadSource + ')(self);\nonmessage=function(m){var d=m.data;try{var r=BoomHeadDSP.processBuffers([d.L,d.R],d.sr,d.p,d.t,function(f){postMessage({f:f})});postMessage({L:r[0],R:r[1]},[r[0].buffer,r[1].buffer]);}catch(e){postMessage({err:String(e&&e.message||e)})}};';
+      w = new Worker(URL.createObjectURL(new Blob([src], { type: 'application/javascript' })));
+    } catch (e) { w = null; }
+    if (!w) { try { ok(D.processBuffers([L, R], sr, params, tailSec, onProgress)); } catch (e) { ko(e); } return; }
+    w.onmessage = function (m) { var d = m.data; if (d.f != null) { if (onProgress) onProgress(d.f); return; } w.terminate(); if (d.err) ko(new Error(d.err)); else ok([d.L, d.R]); };
+    w.onerror = function (e) { w.terminate(); try { ok(D.processBuffers([L, R], sr, params, tailSec, onProgress)); } catch (er) { ko(er); } };
+    w.postMessage({ L: L.slice(), R: R.slice(), sr: sr, p: JSON.parse(JSON.stringify(params)), t: tailSec || 0 });
+  });
+}
+G.bhBoomHeadSource = G.bhBoomHead ? G.bhBoomHead.toString() : '';
+G.BoomHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffline, addModule: addModule, KNOBS: KN };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<!--BH:END-->
 <script>
 /* TonoPad · job.js — trabajos pesados fuera del hilo principal.
    Dos Workers (uno para sintetizar las notas, otro para analizar) para que ni el análisis bloquee los pads
@@ -2668,6 +3106,9 @@ else tpTapeHead(typeof window !== 'undefined' ? window : globalThis);
         } else if (m.type === 'tape') {
           var r = self.TapeHead.processBuffers(m.R ? [m.L, m.R] : [m.L], m.sr, m.p), mono = r[1] === r[0];
           post({ id: m.id, res: { L: r[0], R: mono ? null : r[1] } }, mono ? [r[0].buffer] : [r[0].buffer, r[1].buffer]);
+        } else if (m.type === 'boom') {
+          var rb = self.BoomHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p);
+          post({ id: m.id, res: { L: rb[0], R: rb[1] } }, [rb[0].buffer, rb[1].buffer]);
         } else if (m.type === 'key') {
           post({ id: m.id, res: await TP.analyze(new Float32Array(m.buf), m.sr, { onProgress: prog }) });
         } else if (m.type === 'struct') {
@@ -2679,7 +3120,7 @@ else tpTapeHead(typeof window !== 'undefined' ? window : globalThis);
     };
   }
   function workerSource() {
-    var mods = [tpMusic, tpDsp, tpStruct, tpSynth, tpFuzz, tpTapeHead].map(function (f) { return '(' + f.toString() + ')(self);'; }).join('\n');
+    var mods = [tpMusic, tpDsp, tpStruct, tpSynth, tpFuzz, tpTapeHead, bhBoomHead].map(function (f) { return '(' + f.toString() + ')(self);'; }).join('\n');
     return 'var TP = self.TP = {};\n' + mods + '\n(' + workerMain.toString() + ')();\n';
   }
   function failKind(kind, err) {
@@ -2720,6 +3161,7 @@ else tpTapeHead(typeof window !== 'undefined' ? window : globalThis);
   function runLocal(m, onProgress) {
     if (m.type === 'render') return tick().then(function () { var o = TP.renderNote(m.midi, TP.presetById(m.preset), m.dur, m.sr, m.cents); return { L: o.L, R: o.R }; });
     if (m.type === 'tape') return tick().then(function () { var r = root.TapeHead.processBuffers(m.R ? [m.L, m.R] : [m.L], m.sr, m.p); return { L: r[0], R: r[1] === r[0] ? null : r[1] }; });
+    if (m.type === 'boom') return tick().then(function () { var r = root.BoomHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p); return { L: r[0], R: r[1] }; });
     if (m.type === 'key') return TP.analyze(new Float32Array(m.buf.slice(0)), m.sr, { onProgress: onProgress, tick: tick });
     if (m.type === 'struct') return TP.analyzeStructure(new Float32Array(m.buf.slice(0)), m.sr, { onProgress: onProgress, tick: tick, bpm: m.bpm });
     return Promise.reject(new Error('Trabajo desconocido: ' + m.type));
@@ -3904,15 +4346,17 @@ function adgRack(items){
     preset: 'punk_saw', bass: 'moog', dur: 3, oct: 0, kind: 'ladder', orient: 'p1', tune: true, gate: true, style: 'all',
     src: newSrc(), bk: newBk(), padSemi: newSemi(), sample: null, songName: '', nameOn: true, nameFor: 'sp404p',
     fx: JSON.parse(JSON.stringify(TP.fuzz.DEFAULT_FX)),
-    tape: Object.assign({}, TapeHead.DEFAULTS, { on: false, who: 'AB', pos: 'post' })
+    tape: Object.assign({}, TapeHead.DEFAULTS, { on: false, who: 'AB', pos: 'post' }),
+    boom: boomDefaults()
   };
+  function boomDefaults() { return Object.assign(BoomHeadDSP.defaults(), { on: false, who: 'AB', name: 'Inicio' }); }   // v15.06: BoomHead
   var INSTL = [], INST = {};          // v14: instrumentos de usuario (lista guardada y los ya decodificados)
   var ctx = null, master = null, sr = 48000, songSrc = null, songGain = null, songT0 = 0, songRaf = 0;
   var cache = new Map(), renderTok = { A: 0, B: 0 }, padEls = [], padBufs = new Array(16), padVoices = new Array(16), wave = null, lat = [];
 
   R.setProvider(function () {
     return {
-      options: { muestra: S.sample ? { nombre: S.sample.file && S.sample.file.name, duracion: S.sample.dur, frecuencia: S.sample.sr, sens: S.sample.sens, tope: S.sample.tope, fino: S.sample.fine, chops: S.sample.chops.map(function (c) { return [+c.start.toFixed(3), +c.end.toFixed(3), c.midi ? +c.midi.toFixed(2) : 0, +(c.conf || 0).toFixed(2), c.on !== false]; }) } : null, fuentes: S.src, bancos: S.bk, notaPorPad: S.padSemi, instrumentos: INSTL.map(function (x) { return x.name + ' (' + (x.chops || []).length + ')'; }), nombreCancion: S.songName, opcionA: S.opt.A, opcionB: S.opt.B, activa: S.cur, sonido: S.preset, sonidoBajo: S.bass, duracion: S.dur, octava: S.oct, reparto: S.kind, disposicion: S.orient, afinarACancion: S.tune, cortarAlSoltar: S.gate, estilo: S.style, efectosFuzzHead: S.fx, tapeHead: S.tape, seleccion: S.sel, bpmForzado: S.bpmForce, workers: TP.workerMode, midi: midi.names, proyectoId: S.projId, sampleRateAudio: sr, latencia: lat.slice(-10) },
+      options: { muestra: S.sample ? { nombre: S.sample.file && S.sample.file.name, duracion: S.sample.dur, frecuencia: S.sample.sr, sens: S.sample.sens, tope: S.sample.tope, fino: S.sample.fine, chops: S.sample.chops.map(function (c) { return [+c.start.toFixed(3), +c.end.toFixed(3), c.midi ? +c.midi.toFixed(2) : 0, +(c.conf || 0).toFixed(2), c.on !== false]; }) } : null, fuentes: S.src, bancos: S.bk, notaPorPad: S.padSemi, instrumentos: INSTL.map(function (x) { return x.name + ' (' + (x.chops || []).length + ')'; }), nombreCancion: S.songName, opcionA: S.opt.A, opcionB: S.opt.B, activa: S.cur, sonido: S.preset, sonidoBajo: S.bass, duracion: S.dur, octava: S.oct, reparto: S.kind, disposicion: S.orient, afinarACancion: S.tune, cortarAlSoltar: S.gate, estilo: S.style, efectosFuzzHead: S.fx, tapeHead: S.tape, boomHead: S.boom, seleccion: S.sel, bpmForzado: S.bpmForce, workers: TP.workerMode, midi: midi.names, proyectoId: S.projId, sampleRateAudio: sr, latencia: lat.slice(-10) },
       file: S.file ? { nombre: S.file.name, tamano: S.file.size, tipo: S.file.type, duracion: S.buf ? S.buf.duration : null, canales: S.buf ? S.buf.numberOfChannels : null, frecuencia: S.buf ? S.buf.sampleRate : null } : null,
       result: S.analysis ? { mejor: S.analysis.best, confianza: S.analysis.confidence, afinacionCents: S.analysis.tuningCents, candidatos: S.analysis.candidates, croma: S.analysis.chroma, cromaBajo: S.analysis.bassChroma, estructura: S.struct ? { bpm: S.struct.bpm, partes: S.struct.sections.map(function (s) { return [s.label, +s.start.toFixed(2), +s.end.toFixed(2)]; }) } : null } : (S.struct ? { estructura: { bpm: S.struct.bpm, partes: S.struct.sections.length } } : null)
     };
@@ -4732,6 +5176,42 @@ function adgRack(items){
   }
   tapeMount();
 
+  // ------------------------------------------------------------ BoomHead (v15.06: bus de batería; mismo motor que el plugin de la MPC Sample)
+  var BHT = 0, bhUi = null;
+  var BH_KEYS = ['comp', 'type', 'trimDb', 'drive', 'crunch', 'damp', 'transients', 'boom', 'freq', 'force', 'decay', 'audition', 'outDb', 'mix'];
+  function boomActive() { return !!(S.boom && S.boom.on && S.boom.mix > 0); }
+  function boomFor(bank) { return boomActive() && (S.boom.who === 'AB' || S.boom.who === bank); }
+  function boomParams() { var o = {}; BH_KEYS.forEach(function (k) { o[k] = S.boom[k]; }); return o; }
+  function boomSig() { var b = S.boom; return 'bh:' + BH_KEYS.map(function (k) { return typeof b[k] === 'number' ? +b[k].toFixed(5) : b[k]; }).join(','); }
+  async function boomApply(o, srOut) {
+    var mono = !o.R || o.R === o.L;
+    var res = await TP.job({ type: 'boom', L: new Float32Array(o.L), R: mono ? null : new Float32Array(o.R), sr: srOut, p: boomParams() });
+    var L = res.L, Rr = res.R || res.L, pk = 0, i, n = L.length;
+    for (i = 0; i < n; i++) pk = Math.max(pk, Math.abs(L[i]), Math.abs(Rr[i]));
+    if (pk > 0.95) { var g = 0.89 / pk; for (i = 0; i < n; i++) L[i] *= g; if (Rr !== L) for (i = 0; i < n; i++) Rr[i] *= g; }
+    return { L: L, R: Rr };
+  }
+  function boomChanged(what) {
+    touch(); boomUi(); R.step('BoomHead: ' + what);
+    clearTimeout(BHT); BHT = setTimeout(function () { cache.clear(); refreshAll(); }, 350);
+  }
+  function boomUi() {
+    var b = S.boom, WHO = { AB: 'A y B', A: 'Solo A', B: 'Solo B' };
+    $('bhOn').textContent = b.on ? 'ON · BOOMHEAD' : 'OFF · BOOMHEAD'; $('bhOn').classList.toggle('on', !!b.on);
+    $('bhWho').textContent = 'Bancos: ' + WHO[b.who];
+    $('boomSum').textContent = boomActive() ? (b.name || 'BoomHead') + (b.who === 'AB' ? '' : ' (solo ' + b.who + ')') : 'apagado';
+  }
+  function boomMount() {
+    bhUi = BoomHeadUI.mount($('bhHost'), { params: boomParams(), presetName: S.boom.name || 'Inicio', onChange: function (p) {
+      BH_KEYS.forEach(function (k) { S.boom[k] = p[k]; }); S.boom.name = bhUi ? bhUi.presetName : S.boom.name;
+      if (!S.boom.on) S.boom.on = true; boomChanged(S.boom.name);
+    } });
+    boomUi();
+  }
+  $('bhOn').onclick = function () { S.boom.on = !S.boom.on; boomChanged(S.boom.on ? 'activado' : 'desactivado'); };
+  $('bhWho').onclick = function () { S.boom.who = { AB: 'A', A: 'B', B: 'AB' }[S.boom.who]; boomChanged('aplicar a ' + S.boom.who); };
+  boomMount();
+
   // ------------------------------------------------------------ 5 · pads
   function cents() { var T = S.analysis || S.anB; return S.tune && T ? T.tuningCents : 0; }
   /* v14: cada banco es entero (16 pads, un sonido, una octava) o partido (arriba 1–8 y abajo 9–16, misma escala,
@@ -4779,7 +5259,7 @@ function adgRack(items){
   function fxFor(bank) { return TP.fuzz.active(S.fx) && (S.fx.who === 'AB' || S.fx.who === bank); }
   function padKey(p, srOut) {
     var pl = planPad(p);
-    return [(fxFor(p.bank) ? TP.fuzz.signature(S.fx) : 'seco'), (tapeFor(p.bank) ? tapeSig() : 'th-'), pl.map(function (x) { return x.chop >= 0 ? 'c' + x.chop + ':' + x.shift.toFixed(3) : 's' + x.midi + p.preset; }).join('+'), S.dur, cents().toFixed(2), srOut, smpTag(p)].join('|');
+    return [(fxFor(p.bank) ? TP.fuzz.signature(S.fx) : 'seco'), (tapeFor(p.bank) ? tapeSig() : 'th-'), (boomFor(p.bank) ? boomSig() : 'bh-'), pl.map(function (x) { return x.chop >= 0 ? 'c' + x.chop + ':' + x.shift.toFixed(3) : 's' + x.midi + p.preset; }).join('+'), S.dur, cents().toFixed(2), srOut, smpTag(p)].join('|');
   }
   /* Genera el audio de un pad (estéreo {L,R}); los acordes mezclan sus notas */
   /* Sonido final del pad: el generado + (si están activos) los efectos de FuzzHead y TapeHead */
@@ -4788,6 +5268,7 @@ function adgRack(items){
     if (pre) o = await tapeApply(o, srOut);
     if (fxFor(p.bank)) { await tick(); o = TP.fuzz.applyFx(o, srOut, S.fx); }
     if (th && !pre) o = await tapeApply(o, srOut);
+    if (boomFor(p.bank)) o = await boomApply(o, srOut);   // v15.06: BoomHead, el último
     return o;
   }
   async function renderPadRaw(p, srOut) {
@@ -5243,7 +5724,7 @@ function adgRack(items){
     var A = S.analysis, st = S.struct;
     return {
       sel: S.sel.slice(), opt: JSON.parse(JSON.stringify(S.opt)), bTouched: S.bTouched, cur: S.cur, preset: S.preset, bass: S.bass, dur: S.dur, oct: S.oct, kind: S.kind, orient: S.orient, tune: S.tune, gate: S.gate, style: S.style, bpmForce: S.bpmForce,
-      analysis: serAn(A), anB: serAn(S.anB), zone: S.zone, bMode: S.bMode, src: JSON.parse(JSON.stringify(S.src)), bk: JSON.parse(JSON.stringify(S.bk)), padSemi: JSON.parse(JSON.stringify(S.padSemi)), songName: $('songName').value, nameOn: $('nameOn').checked, nameFor: S.nameFor, fx: JSON.parse(JSON.stringify(S.fx)), tape: JSON.parse(JSON.stringify(S.tape)),
+      analysis: serAn(A), anB: serAn(S.anB), zone: S.zone, bMode: S.bMode, src: JSON.parse(JSON.stringify(S.src)), bk: JSON.parse(JSON.stringify(S.bk)), padSemi: JSON.parse(JSON.stringify(S.padSemi)), songName: $('songName').value, nameOn: $('nameOn').checked, nameFor: S.nameFor, fx: JSON.parse(JSON.stringify(S.fx)), tape: JSON.parse(JSON.stringify(S.tape)), boom: JSON.parse(JSON.stringify(S.boom)),
       sample: S.sample ? { name: S.sample.file ? S.sample.file.name : '', type: S.sample.file ? S.sample.file.type : '', instId: S.sample.instId || null, instName: S.sample.instName || '', sens: S.sample.sens, tope: S.sample.tope, fine: S.sample.fine, chops: S.sample.chops.map(function (c) { return { start: c.start, end: c.end, midi: c.midi, conf: c.conf, on: c.on !== false, name: c.name || '' }; }) } : null,
       struct: st ? { bpm: st.bpm, bars: Array.from(st.bars), beats: Array.from(st.beats), sections: st.sections.map(function (x) { return { start: x.start, end: x.end, label: x.label, cluster: x.cluster, startBar: x.startBar, endBar: x.endBar, nBars: x.nBars, loopBars: x.loopBars }; }) } : null
     };
@@ -5329,6 +5810,7 @@ function adgRack(items){
     $('dur').value = S.dur; $('durV').textContent = fmt(S.dur) + ' s'; $('kind').value = S.kind; $('orient').value = S.orient; $('gate').checked = S.gate; $('tune').checked = S.tune; $('bassSel').value = S.bass;
     S.fx = Object.assign(JSON.parse(JSON.stringify(TP.fuzz.DEFAULT_FX)), p.fx || {}); fxUi();
     S.tape = Object.assign({}, TapeHead.DEFAULTS, { on: false, who: 'AB', pos: 'post' }, p.tape || {}); tapeMount();
+    S.boom = Object.assign(boomDefaults(), p.boom || {}); boomMount();
     renderStyles(); renderPresets(); soundSumTxt();
     each('.tab', function (x) { var on = x.getAttribute('data-o') === S.cur; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); });
     if (S.struct) { wave.setGrid(S.struct.bars, S.struct.beats); wave.setSections(S.struct.sections); renderParts(); }
