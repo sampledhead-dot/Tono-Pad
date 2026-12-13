@@ -162,6 +162,8 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 #fhUI .fh-presets{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 #fhUI .fh-presets select{background:var(--fh-ink);color:var(--fh-orl);border:0;border-radius:6px;padding:9px;font:inherit;font-family:var(--fh-mono);font-weight:700;min-width:180px;flex:1;height:auto}
 @media (max-width:520px){#fhUI .fh-knob{width:80px}#fhUI .fh-knob .lbl{font-size:10px;letter-spacing:.06em}#fhUI .fh-knob svg{width:58px;height:58px}#fhUI .fh-word b{font-size:40px}#fhUI .fh-ico{width:50px;height:50px}}
+#secPump>summary .phb{display:inline-block;background:#141b27;color:#39c6f0;border:1px solid #39c6f0;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+#phKeys{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}#phKeys button{min-height:44px;padding:0 14px;border-radius:9px;border:1px solid #2f3a50;background:#141b27;color:#e8ecf2;font:700 13px system-ui,sans-serif;cursor:pointer}#phKeys button.on{background:#39c6f0;color:#111;border-color:#39c6f0}#phKeys label{font:600 13px system-ui,sans-serif;color:#9aa3b2;display:flex;gap:6px;align-items:center}#phKeys input{width:70px;min-height:36px;border-radius:8px;border:1px solid #2f3a50;background:#0b0f16;color:#e8ecf2;padding:0 6px}
 #secBoom>summary .bhb{display:inline-block;background:#1f1e1c;color:#f2b43a;border:1px solid #f2b43a;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
 #bhKeys{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}#bhKeys button{min-height:44px;padding:0 14px;border-radius:9px;border:1px solid #3a3d43;background:#1b1c1f;color:#e6e3dc;font:700 13px system-ui,sans-serif;cursor:pointer}#bhKeys button.on{background:#f2b43a;color:#111;border-color:#f2b43a}
 #secTape>summary .thb{display:inline-block;background:#1f1e1c;color:#f6d58a;border:1px solid #d9600b;font:800 11px ui-monospace,Menlo,monospace;letter-spacing:.06em;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
@@ -573,6 +575,15 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
     </div>
   </details>
 
+  <details class="sec" id="secPump" data-fold="pump">
+    <summary>PumpHead<span class="phb">PH</span> <small id="pumpSum">apagado</small></summary>
+    <div class="in">
+      <div id="phKeys"><button id="phOn" title="Activar o quitar PumpHead">OFF</button><button id="phWho" title="Bancos a los que se aplica">A y B</button><label>BPM <input id="phBpm" type="number" min="0" max="240" title="0 = el tempo de la canción"></label><small id="phTempo" style="color:#9aa3b2"></small></div>
+      <div id="phHost"></div>
+      <p class="hint" style="margin:10px 2px 0;font-size:13px;opacity:.75">Bombo con secuenciador de 16 pasos y sidechain (mismo sonido que el plugin PumpHead de la MPC Sample): en cada golpe baja el volumen del pad (el «bombeo»); con Fantasma el bombo no suena pero el bombeo sigue. Va al tempo de la canción (o al BPM que pongas) y el patrón empieza en el primer paso de cada pad; es el último efecto del pad y va en todas las exportaciones. Tocar un mando lo activa.</p>
+    </div>
+  </details>
+
   <details class="sec" id="secPads" data-fold="pads" open>
     <summary>5 · Pads <small id="padsSum"></small></summary>
     <div class="in">
@@ -705,7 +716,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v26.12.44';
+  TP.VERSION = 'v26.12.45';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -3081,6 +3092,423 @@ G.BoomHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffl
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <!--BH:END-->
+<!--PH:BEGIN motor y panel de PumpHead (copias de PumpHead/web/pumphead.js y ph-ui.js: no editar aquí)-->
+<script>/* PumpHead · motor de sonido en JavaScript (Sampled Head) — v1.0.0
+   Traducción línea a línea de dsp/PumpDSP.h (el motor de los plugins de la MPC Sample), comprobada contra él.
+   Bombo + secuenciador de 16 pasos al tempo + ducker (sidechain disparado por el bombo), con modo fantasma y disparo por audio.
+   Uso:
+     var e = PumpHeadDSP.engine(sr); e.set(params); e.process(inL, inR, outL, outR, n, { valid, playing, bpm, beats })
+     PumpHeadDSP.processBuffers([L, R], sr, params, { bpm, beats0 }) → [L2, R2]   (offline; el transporte avanza desde beats0)
+     PumpHeadDSP.workletSource() → texto del AudioWorkletProcessor «pumphead» (mensajes: {params}, {time:{playing,bpm,beats,at}},
+       {reset}; manda {gr, kick, step})
+   Parámetros: los de abajo (DEFAULTS); grid = 16 velocidades 0…1.
+   Es el mismo archivo en SampledHead App, CrazyHead, TonoPad y la web de PumpHead: si se cambia, copiarlo a todas. */
+function phPumpHead(root) {
+'use strict';
+var VERSION = '1.0.0', PI = Math.PI;
+function db2lin(d) { return Math.pow(10, d / 20); }
+function lin2db(x) { return 20 * Math.log10(Math.max(x, 1e-12)); }
+function clampd(x, a, b) { return x < a ? a : (x > b ? b : x); }
+function coef(ms, sr) { return ms <= 0 ? 0 : Math.exp(-1 / (ms * 0.001 * sr)); }
+var RES_BEATS = [1, 0.5, 1 / 3, 0.25, 1 / 6, 0.125], RES_NAMES = ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'];
+var RHYTHMS = [
+  ['Rejilla', [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0]],
+  ['Cuatro negras', [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0]],
+  ['Negras + fantasma', [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,.5,0]],
+  ['Corcheas', [1,0,.7,0, 1,0,.7,0, 1,0,.7,0, 1,0,.7,0]],
+  ['Medio tiempo', [1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0]],
+  ['Contratiempo', [0,0,1,0, 0,0,1,0, 0,0,1,0, 0,0,1,0]],
+  ['Boom bap', [1,0,0,0, 0,0,0,.7, 0,0,1,0, 0,0,0,0]],
+  ['Trap', [1,0,0,0, 0,0,.8,0, .6,0,0,0, 0,0,1,0]],
+  ['Garage 2-step', [1,0,0,0, 0,0,.8,0, 0,0,1,0, 0,0,0,0]],
+  ['Breakbeat', [1,0,.6,0, 0,0,0,0, 0,0,1,0, 0,.6,0,0]],
+  ['Drum & bass', [1,0,0,0, 0,0,0,0, 0,0,1,0, 0,0,0,0]],
+  ['Galope techno', [1,0,0,.4, 1,0,0,.4, 1,0,0,.4, 1,0,0,.4]],
+  ['Electro', [1,0,0,1, 0,0,1,0, 0,0,1,0, 1,0,0,0]],
+  ['Reggaetón', [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0]]
+].map(function (r) { return { name: r[0], v: new Float32Array(r[1]) }; });   // float, como en el C++
+var DEFAULTS = { tune: 50, wave: 0, hardness: 0.15, body: 0.3, impact: 0.4, punch: 0.25, punchDecay: 40, decay: 450, ghost: false, gain: 0, kickVol: 1,
+  rhythm: 0, length: 16, res: 3, groove: 0, trigger: 0, sens: 0.5, thresh: -24, attack: 1, release: 150, ratio: 8, makeup: 0, depth: 1,
+  grid: [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0] };
+function defaults() { var o = {}; for (var k in DEFAULTS) o[k] = k === 'grid' ? DEFAULTS.grid.slice() : DEFAULTS[k]; return o; }
+var PRESETS = [   // los mismos que presets.h
+  { name: 'Inicio', cat: 'General', p: {} },
+  { name: 'House: bombeo clasico', cat: 'Bombo y bombeo', p: { rhythm: 1, tune: 52, decay: 380, body: 0.35, impact: 0.45, release: 140 } },
+  { name: 'Fantasma: bombeo suave', cat: 'Fantasma', p: { rhythm: 1, ghost: true, depth: 0.6, ratio: 4, release: 200 } },
+  { name: 'Fantasma: bombeo duro', cat: 'Fantasma', p: { rhythm: 1, ghost: true, thresh: -30, ratio: 20, attack: 0.3, release: 100, decay: 300 } },
+  { name: 'Fantasma: respira lento', cat: 'Fantasma', p: { rhythm: 4, ghost: true, decay: 900, release: 600, ratio: 6 } },
+  { name: '808 profundo', cat: 'Bombo y bombeo', p: { rhythm: 7, tune: 38, wave: 0, body: 0.1, impact: 0.2, punch: 0.1, decay: 1400, hardness: 0.1, depth: 0.5 } },
+  { name: '909 duro', cat: 'Bombo y bombeo', p: { rhythm: 1, tune: 55, wave: 0.3, body: 0.45, impact: 0.7, punch: 0.5, punchDecay: 25, decay: 350, hardness: 0.45 } },
+  { name: 'Techno industrial', cat: 'Bombo y bombeo', p: { rhythm: 11, tune: 48, wave: 0.6, hardness: 0.85, body: 0.5, impact: 0.6, punch: 0.35, decay: 500 } },
+  { name: 'Disco', cat: 'Bombo y bombeo', p: { rhythm: 1, tune: 60, decay: 300, body: 0.5, impact: 0.5, groove: 0.2, depth: 0.7 } },
+  { name: 'Boom bap con swing', cat: 'Bombo y bombeo', p: { rhythm: 6, groove: 0.55, tune: 47, decay: 600, depth: 0.5 } },
+  { name: 'Trap sub', cat: 'Bombo y bombeo', p: { rhythm: 7, tune: 36, decay: 1800, impact: 0.5, wave: 0, depth: 0.4 } },
+  { name: 'Garage 2-step', cat: 'Bombo y bombeo', p: { rhythm: 8, groove: 0.45, tune: 55, decay: 400 } },
+  { name: 'Drum & bass', cat: 'Bombo y bombeo', p: { rhythm: 10, tune: 50, decay: 300, impact: 0.7 } },
+  { name: 'Electro', cat: 'Bombo y bombeo', p: { rhythm: 12, tune: 58, wave: 0.8, hardness: 0.5, punch: 0.6 } },
+  { name: 'Tresillos', cat: 'Bombo y bombeo', p: { rhythm: 3, res: 2, tune: 50, decay: 320 } },
+  { name: 'Detector: bombea con el loop', cat: 'Disparo por audio', p: { trigger: 1, ghost: true, sens: 0.5, attack: 12, release: 200, depth: 0.8 } },
+  { name: 'Detector: refuerza el bombo', cat: 'Disparo por audio', p: { trigger: 1, depth: 0, kickVol: 0.7, tune: 50, decay: 350 } },
+  { name: 'Solo bombo (sin sidechain)', cat: 'Bombo y bombeo', p: { rhythm: 1, depth: 0 } }
+];
+// float32 como los valores de los presets del C++ (para que suenen idénticos)
+PRESETS.forEach(function (pr) { for (var k in pr.p) if (typeof pr.p[k] === 'number') pr.p[k] = Math.fround(pr.p[k]); });
+
+function Engine(sr) {
+  this.sr = sr || 48000; this.p = defaults();
+  this.meterGr = 0; this.meterKick = 0; this.curStep = -1; this.lastHit = -1; this.hitCount = 0;
+  var w = 2 * PI * 150 / this.sr, c = Math.cos(w), s = Math.sin(w), al = s / (2 * 0.7071067811865476), a0 = 1 + al;
+  this.lb0 = (1 - c) / 2 / a0; this.lb1 = (1 - c) / a0; this.lb2 = this.lb0; this.la1 = -2 * c / a0; this.la2 = (1 - al) / a0;
+  this.reset();
+}
+Engine.prototype.reset = function () {
+  this.active = false; this.t = 0; this.ph = 0; this.v = 1; this.tail = 0; this.last = 0; this.env = 0; this.bpL = this.bpB = 0; this.hpX = this.hpY = 0; this.noise = 22222;
+  this.lpA1 = this.lpA2 = this.lpB1 = this.lpB2 = 0; this.eF = this.eS = 0; this.armed = true; this.sinceHit = 1e9; this.prevBeat = -1; this.wasPlaying = false; this.freeBeat = 0;
+  this.meterGr = this.meterKick = 0; this.curStep = -1;
+};
+Engine.prototype.set = function (np) {
+  for (var k in np) if (k in DEFAULTS) {
+    if (k === 'grid') { for (var i = 0; i < 16; i++) this.p.grid[i] = Math.fround(+np.grid[i] || 0); }
+    else this.p[k] = typeof DEFAULTS[k] === 'boolean' ? !!np[k] : +np[k];
+  }
+};
+Engine.prototype.stepVel = function (i) { var k = i & 15, r = Math.round(this.p.rhythm); return r === 0 ? this.p.grid[k] : RHYTHMS[Math.max(0, Math.min(RHYTHMS.length - 1, r))].v[k]; };
+Engine.prototype.trigger = function (vel) {
+  if (this.active) this.tail += this.last;
+  this.active = true; this.t = 0; this.ph = 0; this.v = clampd(vel, 0, 1); this.bpL = this.bpB = 0; this.hitCount++;
+};
+Engine.prototype.process = function (inL, inR, outL, outR, n, tp) {
+  tp = tp || {};
+  var p = this.p, sr = this.sr;
+  var g = db2lin(clampd(p.gain, -24, 12)), tune = clampd(p.tune, 20, 100), wv = clampd(p.wave, 0, 1);
+  var body = clampd(p.body, 0, 1), imp = clampd(p.impact, 0, 1), pun = clampd(p.punch, 0, 1);
+  var tau = clampd(p.decay, 50, 2000) * 0.001 / 6.9078, tauB = tau * 0.55, pTau = clampd(p.punchDecay, 5, 300) * 0.001 / 4.6;
+  var hard = clampd(p.hardness, 0, 1), drv = 1 + hard * 9, drvN = 1 / Math.tanh(drv);
+  var outK = p.ghost ? 0 : clampd(p.kickVol, 0, 1);
+  var aC = coef(clampd(p.attack, 0.1, 100), sr), rC = coef(clampd(p.release, 10, 1000), sr);
+  var thr = clampd(p.thresh, -60, 0), slope = 1 - 1 / clampd(p.ratio, 1, 20), depth = clampd(p.depth, 0, 1);
+  var mk = db2lin(clampd(p.makeup, 0, 12)), tailC = coef(2, sr), dt = 1 / sr;
+  var trig = Math.round(p.trigger), useSeq = trig !== 1, useAud = trig !== 0;
+  var sb = RES_BEATS[Math.max(0, Math.min(5, Math.round(p.res)))], swing = clampd(p.groove, 0, 1) * sb * 0.5;
+  var len = Math.max(4, Math.min(16, Math.round(p.length)));
+  var valid = !!tp.valid, playing = valid ? !!tp.playing : true;
+  var bpm = clampd(tp.bpm || 120, 20, 400), bps = bpm / 60;
+  var beat0 = valid ? +tp.beats : this.freeBeat;
+  if (!playing) { this.wasPlaying = false; this.prevBeat = -1; this.curStep = -1; }
+  else if (!this.wasPlaying || this.prevBeat < 0 || beat0 < this.prevBeat - 1e-6 || beat0 > this.prevBeat + 0.5 + n * bps / sr) this.prevBeat = beat0 - 1e-9;
+  if (playing) this.wasPlaying = true;
+  var sensR = db2lin(12 - 9 * clampd(p.sens, 0, 1)), floorL = db2lin(-48 + 12 * (1 - clampd(p.sens, 0, 1)));
+  var fA = coef(0.5, sr), fR = coef(25, sr), sA = coef(120, sr), refr = 0.07;
+  var lb0 = this.lb0, lb1 = this.lb1, lb2 = this.lb2, la1 = this.la1, la2 = this.la2;
+  var gr = 0, pkK = 0, i, k;
+  for (i = 0; i < n; ++i) {
+    var xL = inL[i], xR = inR[i];
+    if (useSeq && playing) {
+      var b = beat0 + i * bps / sr, k0 = Math.floor(this.prevBeat / sb);
+      for (k = k0; k <= k0 + 1; ++k) {
+        var tk = k * sb + ((k & 1) ? swing : 0);
+        if (tk > this.prevBeat && tk <= b) {
+          var st = ((k % len) + len) % len;
+          this.curStep = st;
+          var vel = this.stepVel(st);
+          if (vel > 0.001) { this.trigger(vel); this.lastHit = st; }
+        }
+      }
+      this.prevBeat = b;
+    }
+    if (useAud) {
+      var m = 0.5 * (xL + xR);
+      var y = lb0 * m + this.lpA1; this.lpA1 = lb1 * m - la1 * y + this.lpA2; this.lpA2 = lb2 * m - la2 * y;
+      var z = lb0 * y + this.lpB1; this.lpB1 = lb1 * y - la1 * z + this.lpB2; this.lpB2 = lb2 * y - la2 * z;
+      var a = Math.abs(z);
+      this.eF = a > this.eF ? a + fA * (this.eF - a) : a + fR * (this.eF - a);
+      this.eS = this.eF + sA * (this.eS - this.eF);
+      this.sinceHit += dt;
+      if (this.armed && this.sinceHit > refr && this.eF > floorL && this.eF > this.eS * sensR) {
+        this.trigger(clampd((lin2db(this.eF) + 42) / 36, 0.35, 1)); this.armed = false; this.sinceHit = 0; this.lastHit = -2;
+      } else if (!this.armed && this.eF < this.eS * 1.15) this.armed = true;
+    }
+    var kick = 0, key = 0;
+    if (this.active) {
+      var t = this.t;
+      var f = tune * (1 + 1.6 * Math.exp(-t / 0.011) + 5 * imp * Math.exp(-t / 0.0022));
+      this.ph += f / sr; if (this.ph >= 1) this.ph -= Math.floor(this.ph);
+      var ph = this.ph, s1 = Math.sin(2 * PI * ph);
+      var q = ph < 0.25 ? 4 * ph : (ph < 0.75 ? 2 - 4 * ph : 4 * ph - 4);
+      var o1 = s1 + wv * (q - s1);
+      var ph2 = 2 * ph; ph2 -= Math.floor(ph2);
+      var s2 = Math.sin(2 * PI * ph2);
+      var eA = Math.exp(-t / tau), eB = Math.exp(-t / tauB);
+      var o = o1 * (1 - 0.3 * body) * eA + s2 * body * 0.55 * eB;
+      this.noise = (Math.imul(this.noise, 1664525) + 1013904223) >>> 0;
+      var wn = ((this.noise >>> 9) * (1 / 4194304)) - 1;
+      var hp = 0.92 * (this.hpY + wn - this.hpX); this.hpX = wn; this.hpY = hp;
+      o += imp * 0.7 * hp * Math.exp(-t / 0.0016);
+      if (pun > 0) {
+        var fc = tune * 2 + (3500 - tune * 2) * Math.exp(-t / pTau);
+        var F = 2 * Math.sin(PI * Math.min(fc, 0.24 * sr) / sr), Q = 0.18;
+        this.bpL += F * this.bpB; var hpS = o - this.bpL - Q * this.bpB; this.bpB += F * hpS;
+        o += pun * 1.6 * this.bpB * Math.exp(-t / (pTau * 2.5));
+      }
+      if (hard > 0.001) o = Math.tanh(o * drv) * drvN;
+      kick = 0.8 * g * this.v * o;
+      key = g * this.v * eA;
+      this.t = t + dt;
+      if (eA < 1e-4 && this.t > 0.01) this.active = false;
+    }
+    this.tail *= tailC;
+    this.last = kick;
+    kick += this.tail;
+    this.env = key > this.env ? key + aC * (this.env - key) : key + rC * (this.env - key);
+    var L = lin2db(this.env + 1e-9);
+    var r = L > thr ? (L - thr) * slope * depth : 0;
+    if (r > gr) gr = r;
+    var gd = db2lin(-r) * mk, ko = kick * outK;
+    outL[i] = xL * gd + ko; outR[i] = xR * gd + ko;
+    if (Math.abs(ko) > pkK) pkK = Math.abs(ko);
+  }
+  if (!valid) this.freeBeat = beat0 + n * bps / sr;
+  var fall = Math.pow(coef(250, sr), n);
+  this.meterGr = Math.max(gr, this.meterGr * fall); this.meterKick = Math.max(pkK, this.meterKick * fall);
+};
+
+// Offline: el transporte arranca en beats0 (por defecto 0) y va a bpm; tailSec añade cola en silencio.
+function processBuffers(chans, sr, params, time, tailSec, onProgress) {
+  time = time || {};
+  var L = chans[0], R = chans[1] || chans[0], n0 = L.length, n = n0 + Math.round((tailSec || 0) * sr);
+  var e = new Engine(sr); e.set(params || {});
+  var bpm = time.bpm || 120, b0 = time.beats0 || 0;
+  var oL = new Float32Array(n), oR = new Float32Array(n), BL = 256, iL = new Float32Array(BL), iR = new Float32Array(BL);
+  for (var i = 0; i < n; i += BL) {
+    var m = Math.min(BL, n - i);
+    for (var k = 0; k < m; k++) { var j = i + k; iL[k] = j < n0 ? L[j] : 0; iR[k] = j < n0 ? R[j] : 0; }
+    e.process(iL, iR, oL.subarray(i, i + m), oR.subarray(i, i + m), m, { valid: true, playing: true, bpm: bpm, beats: b0 + i / sr * bpm / 60 });
+    if (onProgress && (i & 0xffff) === 0) onProgress(i / n);
+  }
+  return [oL, oR];
+}
+// AudioWorklet: el tiempo lo manda la página ({time:{playing, bpm, beats, at}}: beats en el instante «at» del AudioContext)
+function workletSource() {
+  return '(' + phPumpHead.toString() + ')(globalThis);\n' +
+    'class PumpHeadProc extends AudioWorkletProcessor {\n' +
+    '  constructor(o) { super(); this.e = new PumpHeadDSP.Engine(sampleRate); if (o && o.processorOptions && o.processorOptions.params) this.e.set(o.processorOptions.params);\n' +
+    '    this.tm = { playing: false, bpm: 120, beats: 0, at: 0 }; this.n = 0; this.byp = false;\n' +
+    '    this.port.onmessage = m => { const d = m.data || {}; if (d.params) this.e.set(d.params); if (d.time) this.tm = d.time; if (d.reset) this.e.reset(); if ("bypass" in d) this.byp = !!d.bypass; }; }\n' +
+    '  process(ins, outs) { const i = ins[0], o = outs[0]; if (!o || !o.length) return true; const n = o[0].length, tm = this.tm;\n' +
+    '    const tp = { valid: true, playing: !!tm.playing, bpm: tm.bpm || 120, beats: tm.beats + (currentTime - tm.at) * (tm.bpm || 120) / 60 };\n' +
+    '    const L = i && i[0] ? i[0] : new Float32Array(n), R = i && i[1] ? i[1] : L, oR = o[1] || o[0];\n' +
+    '    if (this.byp) { o[0].set(L); if (o[1]) o[1].set(R); } else this.e.process(L, R, o[0], oR, n, tp);\n' +
+    '    if ((this.n += n) > 2048) { this.n = 0; this.port.postMessage({ gr: this.e.meterGr, kick: this.e.meterKick, step: this.e.curStep }); }\n' +
+    '    return true; } }\n' +
+    'registerProcessor("pumphead", PumpHeadProc);';
+}
+root.PumpHeadDSP = { VERSION: VERSION, Engine: Engine, engine: function (sr) { return new Engine(sr); }, processBuffers: processBuffers, workletSource: workletSource,
+  defaults: defaults, DEFAULTS: DEFAULTS, PRESETS: PRESETS, RHYTHMS: RHYTHMS, RES_NAMES: RES_NAMES, RES_BEATS: RES_BEATS };
+return root.PumpHeadDSP;
+}
+if (typeof module !== 'undefined' && module.exports) module.exports = phPumpHead({});
+else phPumpHead(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>/* PumpHead · interfaz web (Sampled Head) — v1.0.0. Necesita pumphead.js (PumpHeadDSP).
+   Panel en tres bloques como el plugin: BOMBO · SECUENCIADOR (rejilla de 16 pasos: toca para poner o quitar, arrastra arriba o
+   abajo para la fuerza) · SIDECHAIN (con la reducción en vivo).
+   Uso:
+     var ui = PumpHeadUI.mount(contenedor, { params, presetName, onChange(p) });   ui.params · ui.presetName · ui.set(p, nombre) · ui.meters({gr, kick, step})
+     var node = await PumpHeadUI.createNode(ctx, onMeters, params);   node.setParams(p) · node.setTime({playing, bpm, beats, at}) · node.setBypass(b)
+     var [L, R] = await PumpHeadUI.renderOffline(canales, sr, params, { bpm, beats0 }, colaSeg, onProgress)   (en un Worker)
+   Es el mismo archivo en SampledHead App, CrazyHead, TonoPad y la web de PumpHead: si se cambia, copiarlo a todas. */
+(function (G) {
+'use strict';
+var D = G.PumpHeadDSP;
+var CSS = '\
+.phui{--php:#1a2130;--phw:#0b0f16;--phg:#2a3346;--pht:#e8ecf2;--phd:#7d8799;--phc:#39c6f0;--phk:#ff8a2a;color:var(--pht);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}\
+.phui *{box-sizing:border-box}\
+.phui .phtop{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}\
+.phui select{min-height:44px;border-radius:8px;background:#141b27;color:var(--pht);border:1px solid #2f3a50;padding:0 8px;font-size:14px;max-width:100%}\
+.phui .phtop select{flex:1;min-width:180px}\
+.phui .phdev{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:10px}\
+.phui .phcol{background:var(--php);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:10px;min-width:0}\
+.phui h5{margin:0;font-size:12px;letter-spacing:2px;color:var(--phc);font-weight:700}\
+.phui .phk{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:8px}\
+.phui .phkn{display:flex;flex-direction:column;align-items:center;gap:3px;user-select:none;-webkit-user-select:none;touch-action:none;cursor:ns-resize}\
+.phui .phkn svg{width:52px;height:52px}\
+.phui .phkn .l{font-size:11px;letter-spacing:1px;color:var(--phd);text-transform:uppercase;text-align:center}\
+.phui .phkn .v{font:12px ui-monospace,Menlo,Consolas,monospace}\
+.phui .pht{display:inline-flex;align-items:center;gap:8px;min-height:40px;cursor:pointer;font-size:12px;letter-spacing:1.5px;color:var(--phd);background:none;border:0;padding:0}\
+.phui .pht i{width:14px;height:14px;border-radius:50%;background:#3a2d1c;display:inline-block}\
+.phui .pht.on{color:var(--pht)}.phui .pht.on i{background:var(--phk);box-shadow:0 0 8px var(--phk)}\
+.phui .phgrid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;touch-action:none}\
+.phui .phgrid div{height:64px;border-radius:4px;position:relative;cursor:pointer;background:#2b2f38}\
+.phui .phgrid div.b{background:#22314a}.phui .phgrid div.off{opacity:.3}\
+.phui .phgrid div b{position:absolute;left:3px;right:3px;bottom:3px;border-radius:2px;background:var(--phk)}\
+.phui .phgrid div.now{outline:2px solid var(--pht);outline-offset:-2px}\
+.phui .phgrid.ghost div b{background:#8a6a4a}\
+.phui .phrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}\
+.phui .phrow label{font-size:12px;color:var(--phd);display:flex;flex-direction:column;gap:3px}\
+.phui .phgr{height:10px;background:var(--phw);border-radius:4px;overflow:hidden}.phui .phgr b{display:block;height:100%;width:0;background:var(--phc)}\
+.phui .phgrt{display:flex;justify-content:space-between;font-size:11px;color:var(--phd);letter-spacing:1px}\
+.phui .phtabs{display:none}\
+@media (max-width:760px){.phui .phdev{grid-template-columns:1fr}.phui .phcol{display:none}.phui .phcol.show{display:flex}\
+.phui .phtabs{display:flex;gap:4px;margin-bottom:8px}.phui .phtabs button{flex:1;min-height:44px;border:0;border-radius:8px;background:#141b27;color:var(--phd);font-size:14px}\
+.phui .phtabs button.on{background:var(--phc);color:#111}.phui .phgrid div{height:56px}}\
+';
+function pct(v) { return Math.round(v * 100) + '%'; }
+function ms(v) { return v < 10 ? v.toFixed(1) + ' ms' : Math.round(v) + ' ms'; }
+function sdb(v) { return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB'; }
+var KN = {
+  tune: { lab: 'Tune', min: 20, max: 100, fmt: function (v) { return v.toFixed(1) + ' Hz'; }, col: 0 },
+  decay: { lab: 'Decay', min: 50, max: 2000, log: true, fmt: ms, col: 0 },
+  kickVol: { lab: 'Volumen', min: 0, max: 1, fmt: pct, col: 0 },
+  wave: { lab: 'Onda', min: 0, max: 1, fmt: pct, col: 0 },
+  body: { lab: 'Cuerpo', min: 0, max: 1, fmt: pct, col: 0 },
+  hardness: { lab: 'Dureza', min: 0, max: 1, fmt: pct, col: 0 },
+  impact: { lab: 'Impacto', min: 0, max: 1, fmt: pct, col: 0 },
+  punch: { lab: 'Punch', min: 0, max: 1, fmt: pct, col: 0 },
+  punchDecay: { lab: 'P. decay', min: 5, max: 300, log: true, fmt: ms, col: 0 },
+  gain: { lab: 'Ganancia', min: -24, max: 12, fmt: sdb, col: 0 },
+  groove: { lab: 'Groove', min: 0, max: 1, fmt: pct, col: 1 },
+  sens: { lab: 'Sensib.', min: 0, max: 1, fmt: pct, col: 1 },
+  depth: { lab: 'Cantidad', min: 0, max: 1, fmt: pct, col: 2 },
+  thresh: { lab: 'Umbral', min: -60, max: 0, fmt: sdb, col: 2 },
+  ratio: { lab: 'Ratio', min: 1, max: 20, fmt: function (v) { return v.toFixed(1) + ':1'; }, col: 2 },
+  attack: { lab: 'Attack', min: 0.1, max: 100, log: true, fmt: ms, col: 2 },
+  release: { lab: 'Release', min: 10, max: 1000, log: true, fmt: ms, col: 2 },
+  makeup: { lab: 'Makeup', min: 0, max: 12, fmt: sdb, col: 2 }
+};
+function toN(d, v) { return d.log ? Math.log(v / d.min) / Math.log(d.max / d.min) : (v - d.min) / (d.max - d.min); }
+function fromN(d, n) { n = Math.min(1, Math.max(0, n)); return d.log ? d.min * Math.pow(d.max / d.min, n) : d.min + n * (d.max - d.min); }
+function arc(a0, a1, r) { var p = function (a) { return [26 + r * Math.sin(a), 26 - r * Math.cos(a)]; }, s = p(a0), e = p(a1); return 'M' + s[0] + ' ' + s[1] + ' A' + r + ' ' + r + ' 0 ' + (a1 - a0 > Math.PI ? 1 : 0) + ' 1 ' + e[0] + ' ' + e[1]; }
+var uid = 0;
+
+function mount(root, opts) {
+  opts = opts || {};
+  if (!document.getElementById('phui-css')) { var st = document.createElement('style'); st.id = 'phui-css'; st.textContent = CSS; document.head.appendChild(st); }
+  var P = D.defaults(), op = opts.params || {};
+  for (var k0 in op) if (k0 in P) P[k0] = k0 === 'grid' ? op.grid.slice() : op[k0];
+  var id = 'ph' + (++uid), self = { params: P, presetName: opts.presetName || 'Inicio' };
+  var opt = D.PRESETS.map(function (p, i) { return '<option value="' + i + '">' + String(i + 1).padStart(2, '0') + ' · ' + p.name + '</option>'; }).join('');
+  var rOpt = D.RHYTHMS.map(function (r, i) { return '<option value="' + i + '">' + r.name + '</option>'; }).join('');
+  var lOpt = ''; for (var l = 4; l <= 16; l++) lOpt += '<option value="' + l + '">' + l + ' pasos</option>';
+  var resOpt = D.RES_NAMES.map(function (r, i) { return '<option value="' + i + '">' + r + '</option>'; }).join('');
+  root.innerHTML = '<div class="phui" id="' + id + '">' +
+    '<div class="phtop"><select class="pre" aria-label="Preset de PumpHead">' + opt + '<option value="-1" hidden>(editado)</option></select></div>' +
+    '<div class="phtabs"><button class="on" data-t="1">Pasos</button><button data-t="0">Bombo</button><button data-t="2">Sidechain</button></div>' +
+    '<div class="phdev">' +
+    '<div class="phcol" data-c="0"><h5>BOMBO</h5><button class="pht" data-b="ghost"><i></i>FANTASMA (NO SUENA, SÍ BOMBEA)</button><div class="phk k0"></div></div>' +
+    '<div class="phcol show" data-c="1"><h5>SECUENCIADOR</h5><div class="phgrid"></div>' +
+    '<div class="phrow"><label>Ritmo<select class="rh">' + rOpt + '</select></label><label>Largo<select class="ln">' + lOpt + '</select></label><label>Paso<select class="rs">' + resOpt + '</select></label>' +
+    '<label>Disparo<select class="tg"><option value="0">Pasos</option><option value="1">Audio que entra</option><option value="2">Los dos</option></select></label></div>' +
+    '<div class="phk k1"></div></div>' +
+    '<div class="phcol" data-c="2"><h5>SIDECHAIN</h5><div class="phgrt"><span>REDUCCIÓN</span><span class="grv">0 dB</span></div><div class="phgr"><b></b></div><div class="phk k2"></div></div>' +
+    '</div></div>';
+  var R = root.querySelector('#' + id), q = function (s) { return R.querySelector(s); }, sel = q('.pre'), kn = {}, cells = [];
+  function changed(fromPreset) {
+    if (!fromPreset) { self.presetName = (self.presetName || '').replace(/ \*$/, '') + ' *'; sel.value = '-1'; }
+    draw(); if (opts.onChange) opts.onChange(P);
+  }
+  Object.keys(KN).forEach(function (k) {
+    var d = KN[k], el = document.createElement('div'); el.className = 'phkn'; el.title = 'Arrastra arriba o abajo · doble clic: valor de fábrica';
+    el.innerHTML = '<svg viewBox="0 0 52 52"><path d="' + arc(-2.36, 2.36, 20) + '" stroke="#2f3a50" stroke-width="4" fill="none" stroke-linecap="round"/><path class="a" stroke="' + (d.col === 2 ? '#39c6f0' : '#ff8a2a') + '" stroke-width="4" fill="none" stroke-linecap="round"/><circle cx="26" cy="26" r="12.5" fill="#9aa3b2" stroke="#141b27" stroke-width="2"/><line class="p" x1="26" y1="26" x2="26" y2="16" stroke="#0b0f16" stroke-width="3" stroke-linecap="round"/></svg><div class="l">' + d.lab + '</div><div class="v"></div>';
+    q('.k' + d.col).appendChild(el); kn[k] = el;
+    var sy = 0, sn = 0, drag = false;
+    el.addEventListener('pointerdown', function (ev) { drag = true; try { el.setPointerCapture(ev.pointerId); } catch (e) {} sy = ev.clientY; sn = toN(d, P[k]); ev.preventDefault(); });
+    el.addEventListener('pointermove', function (ev) { if (!drag) return; P[k] = fromN(d, sn + (sy - ev.clientY) * (ev.shiftKey ? 0.001 : 0.005)); changed(); });
+    el.addEventListener('pointerup', function () { drag = false; }); el.addEventListener('pointercancel', function () { drag = false; });
+    el.addEventListener('dblclick', function () { P[k] = D.DEFAULTS[k]; changed(); });
+    el.addEventListener('wheel', function (ev) { ev.preventDefault(); P[k] = fromN(d, toN(d, P[k]) - Math.sign(ev.deltaY) * 0.01); changed(); }, { passive: false });
+  });
+  // rejilla: tocar = poner/quitar; arrastrar en vertical = fuerza. Editar un ritmo de serie lo copia a la rejilla.
+  var grid = q('.phgrid');
+  function toGrid() { var r = Math.round(P.rhythm); if (r !== 0) { P.grid = Array.prototype.slice.call(D.RHYTHMS[r].v); P.rhythm = 0; } }
+  for (var c = 0; c < 16; c++) (function (c) {
+    var el = document.createElement('div'); el.title = 'Paso ' + (c + 1) + ': toca para poner o quitar; arrastra arriba o abajo para la fuerza';
+    el.innerHTML = '<b></b>'; grid.appendChild(el); cells.push(el);
+    var sy = 0, sv = 0, moved = false, down = false;
+    el.addEventListener('pointerdown', function (ev) { down = true; moved = false; try { el.setPointerCapture(ev.pointerId); } catch (e) {} sy = ev.clientY; toGrid(); sv = P.grid[c]; ev.preventDefault(); });
+    el.addEventListener('pointermove', function (ev) { if (!down) return; var dy = sy - ev.clientY; if (Math.abs(dy) > 4) moved = true; if (moved) { P.grid[c] = Math.max(0.05, Math.min(1, (sv || 0.5) + dy / 60)); changed(); } });
+    el.addEventListener('pointerup', function () { if (down && !moved) { P.grid[c] = P.grid[c] > 0.001 ? 0 : 1; changed(); } down = false; });
+    el.addEventListener('pointercancel', function () { down = false; });
+  })(c);
+  q('.rh').onchange = function () { P.rhythm = +this.value; changed(); };
+  q('.ln').onchange = function () { P.length = +this.value; changed(); };
+  q('.rs').onchange = function () { P.res = +this.value; changed(); };
+  q('.tg').onchange = function () { P.trigger = +this.value; changed(); };
+  R.querySelectorAll('.pht').forEach(function (b) { b.onclick = function () { P[b.dataset.b] = !P[b.dataset.b]; changed(); }; });
+  R.querySelectorAll('.phtabs button').forEach(function (b) { b.onclick = function () {
+    R.querySelectorAll('.phtabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+    R.querySelectorAll('.phcol').forEach(function (c) { c.classList.toggle('show', c.dataset.c === b.dataset.t); }); }; });
+  sel.onchange = function () { var i = +sel.value; if (i >= 0) loadPreset(i); };
+  function loadPreset(i) { var pr = D.PRESETS[i]; if (!pr) return; var d = D.defaults(); for (var k in d) P[k] = d[k]; for (var k2 in pr.p) P[k2] = pr.p[k2]; self.presetName = pr.name; sel.value = String(i); changed(true); }
+  var curStep = -1;
+  function drawGrid() {
+    var r = Math.round(P.rhythm), len = Math.round(P.length);
+    for (var c = 0; c < 16; c++) {
+      var v = r === 0 ? P.grid[c] : D.RHYTHMS[r].v[c], el = cells[c];
+      el.className = (Math.floor(c / 4) % 2 ? 'b' : '') + (c >= len ? ' off' : '') + (c === curStep ? ' now' : '');
+      el.firstChild.style.height = v > 0.001 ? Math.max(6, v * 100 - 8) + '%' : '0';
+    }
+    grid.classList.toggle('ghost', !!P.ghost);
+  }
+  function draw() {
+    Object.keys(KN).forEach(function (k) {
+      var d = KN[k], el = kn[k], a = -2.36 + 4.72 * toN(d, P[k]);
+      el.querySelector('.a').setAttribute('d', a + 2.36 < 0.02 ? '' : arc(-2.36, a, 20));
+      el.querySelector('.p').setAttribute('x2', 26 + 10 * Math.sin(a)); el.querySelector('.p').setAttribute('y2', 26 - 10 * Math.cos(a));
+      el.querySelector('.v').textContent = d.fmt(P[k]);
+    });
+    R.querySelectorAll('.pht').forEach(function (b) { b.classList.toggle('on', !!P[b.dataset.b]); });
+    q('.rh').value = String(Math.round(P.rhythm)); q('.ln').value = String(Math.round(P.length)); q('.rs').value = String(Math.round(P.res)); q('.tg').value = String(Math.round(P.trigger));
+    drawGrid();
+  }
+  self.meters = function (m) {
+    var g = Math.min(30, m.gr || 0); q('.phgr b').style.width = (g / 30 * 100) + '%'; q('.grv').textContent = '−' + g.toFixed(1) + ' dB';
+    if (m.step !== curStep) { curStep = m.step == null ? -1 : m.step; drawGrid(); }
+  };
+  self.set = function (p, name) { for (var k in p) if (k in P) P[k] = k === 'grid' ? p.grid.slice() : p[k]; if (name) self.presetName = name; var i = D.PRESETS.findIndex(function (x) { return x.name === self.presetName; }); sel.value = String(i); draw(); };
+  self.loadPreset = loadPreset;
+  sel.value = String(D.PRESETS.findIndex(function (x) { return x.name === self.presetName; }));
+  draw();
+  return self;
+}
+
+function addModule(ctx, code) {
+  return ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'application/javascript' }))).catch(function () {
+    return ctx.audioWorklet.addModule('data:application/javascript;base64,' + btoa(unescape(encodeURIComponent(code))));
+  });
+}
+function createNode(ctx, onMeters, params) {
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.reject(new Error('Este navegador no tiene AudioWorklet'));
+  if (!ctx.__phReady) ctx.__phReady = addModule(ctx, D.workletSource());
+  return ctx.__phReady.then(function () {
+    var n = new AudioWorkletNode(ctx, 'pumphead', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { params: params ? JSON.parse(JSON.stringify(params)) : null } });
+    n.setParams = function (p) { n.port.postMessage({ params: JSON.parse(JSON.stringify(p)) }); };
+    n.setTime = function (t) { n.port.postMessage({ time: { playing: !!t.playing, bpm: t.bpm || 120, beats: t.beats || 0, at: t.at != null ? t.at : ctx.currentTime } }); };
+    n.setBypass = function (b) { n.port.postMessage({ bypass: !!b }); };
+    n.resetDsp = function () { n.port.postMessage({ reset: true }); };
+    if (onMeters) n.port.onmessage = function (m) { onMeters(m.data); };
+    return n;
+  });
+}
+function renderOffline(chans, sr, params, time, tailSec, onProgress) {
+  var L = chans[0], R = chans[1] || chans[0];
+  return new Promise(function (ok, ko) {
+    var w = null;
+    try {
+      var src = '(' + G.phPumpHeadSource + ')(self);\nonmessage=function(m){var d=m.data;try{var r=PumpHeadDSP.processBuffers([d.L,d.R],d.sr,d.p,d.time,d.t,function(f){postMessage({f:f})});postMessage({L:r[0],R:r[1]},[r[0].buffer,r[1].buffer]);}catch(e){postMessage({err:String(e&&e.message||e)})}};';
+      w = new Worker(URL.createObjectURL(new Blob([src], { type: 'application/javascript' })));
+    } catch (e) { w = null; }
+    var local = function () { try { ok(D.processBuffers([L, R], sr, params, time, tailSec, onProgress)); } catch (e) { ko(e); } };
+    if (!w) return local();
+    w.onmessage = function (m) { var d = m.data; if (d.f != null) { if (onProgress) onProgress(d.f); return; } w.terminate(); if (d.err) ko(new Error(d.err)); else ok([d.L, d.R]); };
+    w.onerror = function () { w.terminate(); local(); };
+    w.postMessage({ L: L.slice(), R: R.slice(), sr: sr, p: JSON.parse(JSON.stringify(params)), time: time || {}, t: tailSec || 0 });
+  });
+}
+G.phPumpHeadSource = G.phPumpHead ? G.phPumpHead.toString() : '';
+G.PumpHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffline, KNOBS: KN };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<!--PH:END-->
 <script>
 /* TonoPad · job.js — trabajos pesados fuera del hilo principal.
    Dos Workers (uno para sintetizar las notas, otro para analizar) para que ni el análisis bloquee los pads
@@ -3106,6 +3534,9 @@ G.BoomHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffl
         } else if (m.type === 'tape') {
           var r = self.TapeHead.processBuffers(m.R ? [m.L, m.R] : [m.L], m.sr, m.p), mono = r[1] === r[0];
           post({ id: m.id, res: { L: r[0], R: mono ? null : r[1] } }, mono ? [r[0].buffer] : [r[0].buffer, r[1].buffer]);
+        } else if (m.type === 'pump') {
+          var rp = self.PumpHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p, { bpm: m.bpm, beats0: 0 });
+          post({ id: m.id, res: { L: rp[0], R: rp[1] } }, [rp[0].buffer, rp[1].buffer]);
         } else if (m.type === 'boom') {
           var rb = self.BoomHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p);
           post({ id: m.id, res: { L: rb[0], R: rb[1] } }, [rb[0].buffer, rb[1].buffer]);
@@ -3120,7 +3551,7 @@ G.BoomHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffl
     };
   }
   function workerSource() {
-    var mods = [tpMusic, tpDsp, tpStruct, tpSynth, tpFuzz, tpTapeHead, bhBoomHead].map(function (f) { return '(' + f.toString() + ')(self);'; }).join('\n');
+    var mods = [tpMusic, tpDsp, tpStruct, tpSynth, tpFuzz, tpTapeHead, bhBoomHead, phPumpHead].map(function (f) { return '(' + f.toString() + ')(self);'; }).join('\n');
     return 'var TP = self.TP = {};\n' + mods + '\n(' + workerMain.toString() + ')();\n';
   }
   function failKind(kind, err) {
@@ -3161,6 +3592,7 @@ G.BoomHeadUI = { mount: mount, createNode: createNode, renderOffline: renderOffl
   function runLocal(m, onProgress) {
     if (m.type === 'render') return tick().then(function () { var o = TP.renderNote(m.midi, TP.presetById(m.preset), m.dur, m.sr, m.cents); return { L: o.L, R: o.R }; });
     if (m.type === 'tape') return tick().then(function () { var r = root.TapeHead.processBuffers(m.R ? [m.L, m.R] : [m.L], m.sr, m.p); return { L: r[0], R: r[1] === r[0] ? null : r[1] }; });
+    if (m.type === 'pump') return tick().then(function () { var r = root.PumpHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p, { bpm: m.bpm, beats0: 0 }); return { L: r[0], R: r[1] }; });
     if (m.type === 'boom') return tick().then(function () { var r = root.BoomHeadDSP.processBuffers([m.L, m.R || m.L], m.sr, m.p); return { L: r[0], R: r[1] }; });
     if (m.type === 'key') return TP.analyze(new Float32Array(m.buf.slice(0)), m.sr, { onProgress: onProgress, tick: tick });
     if (m.type === 'struct') return TP.analyzeStructure(new Float32Array(m.buf.slice(0)), m.sr, { onProgress: onProgress, tick: tick, bpm: m.bpm });
@@ -4347,8 +4779,10 @@ function adgRack(items){
     src: newSrc(), bk: newBk(), padSemi: newSemi(), sample: null, songName: '', nameOn: true, nameFor: 'sp404p',
     fx: JSON.parse(JSON.stringify(TP.fuzz.DEFAULT_FX)),
     tape: Object.assign({}, TapeHead.DEFAULTS, { on: false, who: 'AB', pos: 'post' }),
-    boom: boomDefaults()
+    boom: boomDefaults(),
+    pump: pumpDefaults()
   };
+  function pumpDefaults() { return Object.assign(PumpHeadDSP.defaults(), { ghost: true, on: false, who: 'AB', name: 'Inicio', bpm: 0 }); }   // v15.07: PumpHead (fantasma de partida: solo bombeo)
   function boomDefaults() { return Object.assign(BoomHeadDSP.defaults(), { on: false, who: 'AB', name: 'Inicio' }); }   // v15.06: BoomHead
   var INSTL = [], INST = {};          // v14: instrumentos de usuario (lista guardada y los ya decodificados)
   var ctx = null, master = null, sr = 48000, songSrc = null, songGain = null, songT0 = 0, songRaf = 0;
@@ -4356,7 +4790,7 @@ function adgRack(items){
 
   R.setProvider(function () {
     return {
-      options: { muestra: S.sample ? { nombre: S.sample.file && S.sample.file.name, duracion: S.sample.dur, frecuencia: S.sample.sr, sens: S.sample.sens, tope: S.sample.tope, fino: S.sample.fine, chops: S.sample.chops.map(function (c) { return [+c.start.toFixed(3), +c.end.toFixed(3), c.midi ? +c.midi.toFixed(2) : 0, +(c.conf || 0).toFixed(2), c.on !== false]; }) } : null, fuentes: S.src, bancos: S.bk, notaPorPad: S.padSemi, instrumentos: INSTL.map(function (x) { return x.name + ' (' + (x.chops || []).length + ')'; }), nombreCancion: S.songName, opcionA: S.opt.A, opcionB: S.opt.B, activa: S.cur, sonido: S.preset, sonidoBajo: S.bass, duracion: S.dur, octava: S.oct, reparto: S.kind, disposicion: S.orient, afinarACancion: S.tune, cortarAlSoltar: S.gate, estilo: S.style, efectosFuzzHead: S.fx, tapeHead: S.tape, boomHead: S.boom, seleccion: S.sel, bpmForzado: S.bpmForce, workers: TP.workerMode, midi: midi.names, proyectoId: S.projId, sampleRateAudio: sr, latencia: lat.slice(-10) },
+      options: { muestra: S.sample ? { nombre: S.sample.file && S.sample.file.name, duracion: S.sample.dur, frecuencia: S.sample.sr, sens: S.sample.sens, tope: S.sample.tope, fino: S.sample.fine, chops: S.sample.chops.map(function (c) { return [+c.start.toFixed(3), +c.end.toFixed(3), c.midi ? +c.midi.toFixed(2) : 0, +(c.conf || 0).toFixed(2), c.on !== false]; }) } : null, fuentes: S.src, bancos: S.bk, notaPorPad: S.padSemi, instrumentos: INSTL.map(function (x) { return x.name + ' (' + (x.chops || []).length + ')'; }), nombreCancion: S.songName, opcionA: S.opt.A, opcionB: S.opt.B, activa: S.cur, sonido: S.preset, sonidoBajo: S.bass, duracion: S.dur, octava: S.oct, reparto: S.kind, disposicion: S.orient, afinarACancion: S.tune, cortarAlSoltar: S.gate, estilo: S.style, efectosFuzzHead: S.fx, tapeHead: S.tape, boomHead: S.boom, pumpHead: S.pump, seleccion: S.sel, bpmForzado: S.bpmForce, workers: TP.workerMode, midi: midi.names, proyectoId: S.projId, sampleRateAudio: sr, latencia: lat.slice(-10) },
       file: S.file ? { nombre: S.file.name, tamano: S.file.size, tipo: S.file.type, duracion: S.buf ? S.buf.duration : null, canales: S.buf ? S.buf.numberOfChannels : null, frecuencia: S.buf ? S.buf.sampleRate : null } : null,
       result: S.analysis ? { mejor: S.analysis.best, confianza: S.analysis.confidence, afinacionCents: S.analysis.tuningCents, candidatos: S.analysis.candidates, croma: S.analysis.chroma, cromaBajo: S.analysis.bassChroma, estructura: S.struct ? { bpm: S.struct.bpm, partes: S.struct.sections.map(function (s) { return [s.label, +s.start.toFixed(2), +s.end.toFixed(2)]; }) } : null } : (S.struct ? { estructura: { bpm: S.struct.bpm, partes: S.struct.sections.length } } : null)
     };
@@ -5212,6 +5646,45 @@ function adgRack(items){
   $('bhWho').onclick = function () { S.boom.who = { AB: 'A', A: 'B', B: 'AB' }[S.boom.who]; boomChanged('aplicar a ' + S.boom.who); };
   boomMount();
 
+  // ------------------------------------------------------------ PumpHead (v15.07: bombo + secuenciador + sidechain; mismo motor que el plugin)
+  var PHT = 0, phUi = null;
+  var PH_KEYS = Object.keys(PumpHeadDSP.DEFAULTS);
+  function pumpActive() { return !!(S.pump && S.pump.on); }
+  function pumpFor(bank) { return pumpActive() && (S.pump.who === 'AB' || S.pump.who === bank); }
+  function pumpBpm() { return S.pump.bpm > 0 ? S.pump.bpm : (S.struct && S.struct.bpm ? S.struct.bpm : 120); }
+  function pumpParams() { var o = {}; PH_KEYS.forEach(function (k) { o[k] = k === 'grid' ? S.pump.grid.slice() : S.pump[k]; }); return o; }
+  function pumpSig() { return 'ph:' + pumpBpm().toFixed(3) + ':' + JSON.stringify(pumpParams()); }
+  async function pumpApply(o, srOut) {
+    var mono = !o.R || o.R === o.L;
+    var res = await TP.job({ type: 'pump', L: new Float32Array(o.L), R: mono ? null : new Float32Array(o.R), sr: srOut, p: pumpParams(), bpm: pumpBpm() });
+    var L = res.L, Rr = res.R || res.L, pk = 0, i, n = L.length;
+    for (i = 0; i < n; i++) pk = Math.max(pk, Math.abs(L[i]), Math.abs(Rr[i]));
+    if (pk > 0.95) { var g = 0.89 / pk; for (i = 0; i < n; i++) L[i] *= g; if (Rr !== L) for (i = 0; i < n; i++) Rr[i] *= g; }
+    return { L: L, R: Rr };
+  }
+  function pumpChanged(what) {
+    touch(); pumpUi(); R.step('PumpHead: ' + what);
+    clearTimeout(PHT); PHT = setTimeout(function () { cache.clear(); refreshAll(); }, 350);
+  }
+  function pumpUi() {
+    var b = S.pump, WHO = { AB: 'A y B', A: 'Solo A', B: 'Solo B' };
+    $('phOn').textContent = b.on ? 'ON · PUMPHEAD' : 'OFF · PUMPHEAD'; $('phOn').classList.toggle('on', !!b.on);
+    $('phWho').textContent = 'Bancos: ' + WHO[b.who];
+    $('phBpm').value = b.bpm || 0; $('phTempo').textContent = 'tempo: ' + Math.round(pumpBpm()) + ' BPM' + (b.bpm > 0 ? '' : (S.struct ? ' (de la canción)' : ' (sin canción: 120)'));
+    $('pumpSum').textContent = pumpActive() ? (b.name || 'PumpHead') + (b.who === 'AB' ? '' : ' (solo ' + b.who + ')') : 'apagado';
+  }
+  function pumpMount() {
+    phUi = PumpHeadUI.mount($('phHost'), { params: pumpParams(), presetName: S.pump.name || 'Inicio', onChange: function (p) {
+      PH_KEYS.forEach(function (k) { S.pump[k] = k === 'grid' ? p.grid.slice() : p[k]; }); S.pump.name = phUi ? phUi.presetName : S.pump.name;
+      if (!S.pump.on) S.pump.on = true; pumpChanged(S.pump.name);
+    } });
+    pumpUi();
+  }
+  $('phOn').onclick = function () { S.pump.on = !S.pump.on; pumpChanged(S.pump.on ? 'activado' : 'desactivado'); };
+  $('phWho').onclick = function () { S.pump.who = { AB: 'A', A: 'B', B: 'AB' }[S.pump.who]; pumpChanged('aplicar a ' + S.pump.who); };
+  $('phBpm').onchange = function () { S.pump.bpm = Math.max(0, Math.min(240, +$('phBpm').value || 0)); if (S.pump.bpm && S.pump.bpm < 40) S.pump.bpm = 40; pumpChanged('BPM ' + S.pump.bpm); };
+  pumpMount();
+
   // ------------------------------------------------------------ 5 · pads
   function cents() { var T = S.analysis || S.anB; return S.tune && T ? T.tuningCents : 0; }
   /* v14: cada banco es entero (16 pads, un sonido, una octava) o partido (arriba 1–8 y abajo 9–16, misma escala,
@@ -5259,7 +5732,7 @@ function adgRack(items){
   function fxFor(bank) { return TP.fuzz.active(S.fx) && (S.fx.who === 'AB' || S.fx.who === bank); }
   function padKey(p, srOut) {
     var pl = planPad(p);
-    return [(fxFor(p.bank) ? TP.fuzz.signature(S.fx) : 'seco'), (tapeFor(p.bank) ? tapeSig() : 'th-'), (boomFor(p.bank) ? boomSig() : 'bh-'), pl.map(function (x) { return x.chop >= 0 ? 'c' + x.chop + ':' + x.shift.toFixed(3) : 's' + x.midi + p.preset; }).join('+'), S.dur, cents().toFixed(2), srOut, smpTag(p)].join('|');
+    return [(fxFor(p.bank) ? TP.fuzz.signature(S.fx) : 'seco'), (tapeFor(p.bank) ? tapeSig() : 'th-'), (boomFor(p.bank) ? boomSig() : 'bh-'), (pumpFor(p.bank) ? pumpSig() : 'ph-'), pl.map(function (x) { return x.chop >= 0 ? 'c' + x.chop + ':' + x.shift.toFixed(3) : 's' + x.midi + p.preset; }).join('+'), S.dur, cents().toFixed(2), srOut, smpTag(p)].join('|');
   }
   /* Genera el audio de un pad (estéreo {L,R}); los acordes mezclan sus notas */
   /* Sonido final del pad: el generado + (si están activos) los efectos de FuzzHead y TapeHead */
@@ -5268,7 +5741,8 @@ function adgRack(items){
     if (pre) o = await tapeApply(o, srOut);
     if (fxFor(p.bank)) { await tick(); o = TP.fuzz.applyFx(o, srOut, S.fx); }
     if (th && !pre) o = await tapeApply(o, srOut);
-    if (boomFor(p.bank)) o = await boomApply(o, srOut);   // v15.06: BoomHead, el último
+    if (boomFor(p.bank)) o = await boomApply(o, srOut);   // v15.06: BoomHead
+    if (pumpFor(p.bank)) o = await pumpApply(o, srOut);   // v15.07: PumpHead, el último (el bombeo, después de todo)
     return o;
   }
   async function renderPadRaw(p, srOut) {
@@ -5724,7 +6198,7 @@ function adgRack(items){
     var A = S.analysis, st = S.struct;
     return {
       sel: S.sel.slice(), opt: JSON.parse(JSON.stringify(S.opt)), bTouched: S.bTouched, cur: S.cur, preset: S.preset, bass: S.bass, dur: S.dur, oct: S.oct, kind: S.kind, orient: S.orient, tune: S.tune, gate: S.gate, style: S.style, bpmForce: S.bpmForce,
-      analysis: serAn(A), anB: serAn(S.anB), zone: S.zone, bMode: S.bMode, src: JSON.parse(JSON.stringify(S.src)), bk: JSON.parse(JSON.stringify(S.bk)), padSemi: JSON.parse(JSON.stringify(S.padSemi)), songName: $('songName').value, nameOn: $('nameOn').checked, nameFor: S.nameFor, fx: JSON.parse(JSON.stringify(S.fx)), tape: JSON.parse(JSON.stringify(S.tape)), boom: JSON.parse(JSON.stringify(S.boom)),
+      analysis: serAn(A), anB: serAn(S.anB), zone: S.zone, bMode: S.bMode, src: JSON.parse(JSON.stringify(S.src)), bk: JSON.parse(JSON.stringify(S.bk)), padSemi: JSON.parse(JSON.stringify(S.padSemi)), songName: $('songName').value, nameOn: $('nameOn').checked, nameFor: S.nameFor, fx: JSON.parse(JSON.stringify(S.fx)), tape: JSON.parse(JSON.stringify(S.tape)), boom: JSON.parse(JSON.stringify(S.boom)), pump: JSON.parse(JSON.stringify(S.pump)),
       sample: S.sample ? { name: S.sample.file ? S.sample.file.name : '', type: S.sample.file ? S.sample.file.type : '', instId: S.sample.instId || null, instName: S.sample.instName || '', sens: S.sample.sens, tope: S.sample.tope, fine: S.sample.fine, chops: S.sample.chops.map(function (c) { return { start: c.start, end: c.end, midi: c.midi, conf: c.conf, on: c.on !== false, name: c.name || '' }; }) } : null,
       struct: st ? { bpm: st.bpm, bars: Array.from(st.bars), beats: Array.from(st.beats), sections: st.sections.map(function (x) { return { start: x.start, end: x.end, label: x.label, cluster: x.cluster, startBar: x.startBar, endBar: x.endBar, nBars: x.nBars, loopBars: x.loopBars }; }) } : null
     };
@@ -5811,6 +6285,7 @@ function adgRack(items){
     S.fx = Object.assign(JSON.parse(JSON.stringify(TP.fuzz.DEFAULT_FX)), p.fx || {}); fxUi();
     S.tape = Object.assign({}, TapeHead.DEFAULTS, { on: false, who: 'AB', pos: 'post' }, p.tape || {}); tapeMount();
     S.boom = Object.assign(boomDefaults(), p.boom || {}); boomMount();
+    S.pump = Object.assign(pumpDefaults(), p.pump || {}); pumpMount();
     renderStyles(); renderPresets(); soundSumTxt();
     each('.tab', function (x) { var on = x.getAttribute('data-o') === S.cur; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); });
     if (S.struct) { wave.setGrid(S.struct.bars, S.struct.beats); wave.setSections(S.struct.sections); renderParts(); }
