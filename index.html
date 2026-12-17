@@ -473,6 +473,8 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
       <div class="presets" id="presets"></div>
       <details class="sub"><summary>Bajo y duración</summary>
         <div class="row"><label class="f grow">Sonido de las 4 notas graves (disposición «bajo + acordes + lead»)<select id="bassSel"></select></label></div>
+        <div class="row"><button type="button" class="btn small" id="ombAdd">＋ Añadir bajos reales OMB2 (.zip)…</button><input type="file" id="ombFile" accept=".zip,application/zip" hidden></div>
+        <p class="hint" id="ombHint">Bajos reales OMB2: 8 bajos eléctricos grabados (púa, dedo, apagado, sub…). Se cargan una vez desde el zip «SampledHead-BajoReal-OMB2.zip» (no van en la app) y quedan en «Mis instrumentos»: sirven para las 4 notas graves y para un banco entero.</p>
         <div class="row">
           <label class="f grow">Duración: <b id="durV">3,0 s</b><input type="range" id="dur" min="1" max="6" step="0.5" value="3"></label>
         </div>
@@ -716,7 +718,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v26.12.66';
+  TP.VERSION = 'v26.12.67';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -5306,10 +5308,41 @@ function adgRack(items){
 
   // ------------------------------------------------------------ v14: instrumentos de usuario («Mis instrumentos»)
   function instNotes(chops) { var u = {}; chops.forEach(function (c) { if (chopOk(c)) u[Math.round(c.midi)] = 1; }); var k = Object.keys(u).map(Number).sort(function (a, b) { return a - b; }); return k.length ? k.length + ' notas · ' + TP.noteName(k[0], false) + '–' + TP.noteName(k[k.length - 1], false) : 'sin notas'; }
+  var fillBassSel = null;
   async function loadInstList() {
     try { INSTL = (await dbDo('inst', 'readonly', function (st) { return st.getAll(); })) || []; } catch (e) { INSTL = []; R.step('Instrumentos: ' + e.message); }
     INSTL.sort(function (a, b) { return a.name.localeCompare(b.name, 'es'); });
-    renderStyles(); renderPresets(); bankUi(); soundSumTxt();
+    renderStyles(); renderPresets(); bankUi(); soundSumTxt(); if (fillBassSel) fillBassSel();
+  }
+  /* v26.12.67: bajos reales OMB2 (Samsara Cycle Audio). Son de terceros y NO van en este repositorio público: el usuario carga
+     una vez «SampledHead-BajoReal-OMB2.zip» (pack.json + un MP3 por nota) y cada bajo se guarda como un instrumento más
+     (id «omb2-…», pack 'omb2'): todas sus notas seguidas en un WAV y un trozo («chop») por nota, con su nota MIDI exacta. */
+  async function ombImport(file) {
+    var z = await TP.unzip(new Uint8Array(await file.arrayBuffer())), names = Object.keys(z), pj = names.filter(function (n) { return /(^|\/)pack\.json$/.test(n); })[0];
+    if (!pj) throw new Error('Este zip no es un paquete de bajos de Sampled Head (falta pack.json)');
+    var base = pj.slice(0, -9), P = JSON.parse(new TextDecoder().decode(z[pj])), n = 0; wake();
+    if (P.format !== 'sampledhead-bajos' || !Array.isArray(P.instrumentos)) throw new Error('pack.json no es de bajos de Sampled Head');
+    for (var k = 0; k < P.instrumentos.length; k++) {
+      var I = P.instrumentos[k], parts = [], rate = 0, total = 0, gap = 0.1, ms = Object.keys(I.notas).map(Number).sort(function (a, b) { return a - b; });
+      for (var j = 0; j < ms.length; j++) {
+        var f = z[base + I.notas[ms[j]]]; if (!f) continue;
+        var buf = await decodeFile(f.slice().buffer); if (!rate) rate = buf.sampleRate;
+        var d = buf.getChannelData(0), pk = 0, i0 = 0, q; for (q = 0; q < d.length; q++) pk = Math.max(pk, Math.abs(d[q]));
+        var lim = Math.min(d.length, Math.round(buf.sampleRate * 0.08)); while (i0 < lim && Math.abs(d[i0]) < pk * 0.003) i0++;   // silencio del MP3 al principio
+        var m = d.slice(Math.max(0, i0 - Math.round(buf.sampleRate * 0.001)));
+        if (buf.sampleRate !== rate) { var r = buf.sampleRate / rate, n2 = Math.floor(m.length / r), m2 = new Float32Array(n2); for (q = 0; q < n2; q++) { var x = q * r, x0 = Math.floor(x), fr = x - x0; m2[q] = m[x0] * (1 - fr) + m[Math.min(m.length - 1, x0 + 1)] * fr; } m = m2; }
+        parts.push({ midi: ms[j], mono: m }); total += m.length + Math.floor(gap * rate);
+      }
+      if (!parts.length) continue;
+      var all = new Float32Array(total), off = 0, chops = [];
+      parts.forEach(function (pt) { all.set(pt.mono, off); chops.push({ start: off / rate, end: (off + pt.mono.length) / rate, midi: pt.midi, conf: 1, on: true, name: TP.noteName(pt.midi, false) }); off += pt.mono.length + Math.floor(gap * rate); });
+      var wavF = new File([TP.wav16(all, null, rate)], 'OMB2 ' + I.name + '.wav', { type: 'audio/wav' });
+      var rec = { id: I.id, name: 'Bajo real · ' + I.name, desc: I.desc || '', pack: 'omb2', ord: k, saved: Date.now(), fileName: wavF.name, type: 'audio/wav', fine: true, chops: chops, notes: instNotes(chops), blob: wavF };
+      await dbDo('inst', 'readwrite', function (st) { return st.put(rec); }); delete INST[I.id]; n++;
+      R.step('OMB2: ' + rec.name + ' · ' + rec.notes); await tick();
+    }
+    if (!n) throw new Error('El zip no trae notas');
+    return n;
   }
   function instRec(id) { for (var i = 0; i < INSTL.length; i++) if (INSTL[i].id === id) return INSTL[i]; return null; }
   async function ensureInst(id) {
@@ -5477,9 +5510,28 @@ function adgRack(items){
   }
   (function () {
     var bs = $('bassSel');
-    TP.PRESETS.filter(function (p) { return p.cat === 'bass' || p.bassToo; }).forEach(function (p) { bs.appendChild(new Option(p.name + ' — ' + p.desc, p.id)); });
-    bs.value = S.bass;
-    bs.onchange = guard('elegir bajo', function () { S.bass = bs.value; R.step('Bajo: ' + S.bass); refreshAll(); audition(TP.presetById(S.bass), 33 + ((S.opt[S.cur].tonic - 9 + 12) % 12)); });
+    fillBassSel = function () {   // v26.12.67: sintes de bajo + bajos reales OMB2 + mis instrumentos
+      bs.replaceChildren();
+      var g1 = document.createElement('optgroup'); g1.label = 'Sintetizador';
+      TP.PRESETS.filter(function (p) { return p.cat === 'bass' || p.bassToo; }).forEach(function (p) { g1.appendChild(new Option(p.name + ' — ' + p.desc, p.id)); }); bs.appendChild(g1);
+      var om = INSTL.filter(function (r) { return r.pack === 'omb2'; }).sort(function (a, b) { return (a.ord || 0) - (b.ord || 0); }), mine = INSTL.filter(function (r) { return r.pack !== 'omb2'; });
+      if (om.length) { var g2 = document.createElement('optgroup'); g2.label = 'Bajos reales OMB2'; om.forEach(function (r) { g2.appendChild(new Option('🎸 ' + r.name + (r.desc ? ' — ' + r.desc : ''), 'ui:' + r.id)); }); bs.appendChild(g2); }
+      if (mine.length) { var g3 = document.createElement('optgroup'); g3.label = 'Mis instrumentos'; mine.forEach(function (r) { g3.appendChild(new Option(r.name, 'ui:' + r.id)); }); bs.appendChild(g3); }
+      if (S.bass.indexOf('ui:') === 0 && !instRec(S.bass.slice(3))) bs.appendChild(new Option('(instrumento que falta en este aparato: suena «Bajo Púa Punk»)', S.bass));
+      bs.value = S.bass;
+      $('ombAdd').textContent = om.length ? '↻ Volver a cargar los bajos OMB2 (.zip)…' : '＋ Añadir bajos reales OMB2 (.zip)…';
+    };
+    fillBassSel();
+    bs.onchange = guard('elegir bajo', async function () {
+      S.bass = bs.value; R.step('Bajo: ' + S.bass); var m = 33 + ((S.opt[S.cur].tonic - 9 + 12) % 12);
+      if (S.bass.indexOf('ui:') === 0) { await ensureInst(S.bass.slice(3)); refreshAll(); wake(); var o = await renderPadRaw({ notes: [m], sid: S.bass, preset: 'pick_bass', bank: S.cur }, sr); var sb = ctx.createBufferSource(); sb.buffer = toAudioBuffer(o); sb.connect(master); sb.start(); }
+      else { refreshAll(); audition(TP.presetById(S.bass), m); }
+    });
+    $('ombAdd').onclick = function () { $('ombFile').click(); };
+    $('ombFile').onchange = guard('cargar bajos OMB2', async function () {
+      var f = this.files[0]; this.value = ''; if (!f) return; $('ombHint').textContent = 'Cargando bajos reales OMB2…';
+      var n = await ombImport(f); await loadInstList(); $('ombHint').textContent = 'Bajos reales OMB2: ' + n + ' instrumentos guardados en este aparato. Elígelos aquí arriba o en el sonido de cada banco («Mis instrumentos»).';
+    });
     $('dur').oninput = function () { $('durV').textContent = fmt(parseFloat(this.value)) + ' s'; };
     $('dur').onchange = guard('duración', function () { S.dur = parseFloat(this.value); refreshAll(); });
     $('kind').onchange = guard('reparto', function () { S.kind = this.value; bankUi(); refreshAll(); });
@@ -5738,7 +5790,7 @@ function adgRack(items){
     return raw.map(function (p, i) {
       var h = p.half, sc = S.src[o][h] || 'global', off = S.padSemi[o][i] || 0, notes = (p.notes || [p.midi]).map(function (m) { return clampM(m + off); }), midi = clampM(p.midi + off), sid = null, pre = null;
       if (sc === 'chops' || sc.indexOf('ui:') === 0) sid = sc;
-      else if (sc === 'global') { if (p.zone === 'bass') pre = S.bass; else if (S.preset.indexOf('ui:') === 0) sid = S.preset; else pre = S.preset; }
+      else if (sc === 'global') { if (p.zone === 'bass') { if (S.bass.indexOf('ui:') === 0) { sid = S.bass; pre = 'pick_bass'; } else pre = S.bass; } else if (S.preset.indexOf('ui:') === 0) sid = S.preset; else pre = S.preset; }
       else pre = sc;
       if (!pre) pre = S.preset.indexOf('ui:') === 0 ? 'punk_saw' : S.preset;
       return { midi: midi, notes: notes, chord: !!p.notes, label: p.notes ? (off ? chordLabel(notes, midi, fl) : p.label) : TP.midiName(midi, fl), zone: p.zone, root: ((midi - k.tonic) % 12 + 12) % 12 === 0, preset: pre, sid: sid, half: h, src: sc, bank: o, off: off };
@@ -6329,7 +6381,7 @@ function adgRack(items){
     if (!S.buf) return; var name = $('projName').value.trim() || fileBase(S.file.name), rec = Object.assign({ name: name, fileName: S.file.name, fileType: S.file.type, seconds: S.buf.duration, keyTxt: optName('A') + ' · ' + optName('B') }, snapshot());
     var audio = new Uint8Array(await S.file.arrayBuffer()), json = TP.utf8(JSON.stringify({ format: 'tonopad-project', version: 1, app: TP.VERSION, project: rec })), zf = [{ name: 'project.json', data: json }, { name: 'audio/' + S.file.name, data: audio }];
     if (S.sample && S.sample.file) zf.push({ name: 'sample/' + S.sample.file.name, data: new Uint8Array(await S.sample.file.arrayBuffer()) });
-    var used = {}; [S.preset].concat(['A', 'B'].reduce(function (a, o) { return a.concat([S.src[o].all, S.src[o].top, S.src[o].bot]); }, [])).forEach(function (v) { if (v && v.indexOf('ui:') === 0 && instRec(v.slice(3))) used[v.slice(3)] = 1; });
+    var used = {}; [S.preset, S.bass].concat(['A', 'B'].reduce(function (a, o) { return a.concat([S.src[o].all, S.src[o].top, S.src[o].bot]); }, [])).forEach(function (v) { if (v && v.indexOf('ui:') === 0 && instRec(v.slice(3))) used[v.slice(3)] = 1; });
     for (var iid in used) { var ir = instRec(iid), meta = Object.assign({}, ir); delete meta.blob; zf.push({ name: 'inst/' + iid + '.json', data: TP.utf8(JSON.stringify(meta)) }); zf.push({ name: 'inst/' + iid + '.audio', data: new Uint8Array(await ir.blob.arrayBuffer()) }); }
     saveBlob(TP.zip(zf), name.replace(/[^\w\-. ]+/g, '_') + '.tonopad', 'application/zip'); pmsg('Descargado ' + name + '.tonopad (incluye el audio).');
   });
@@ -6358,7 +6410,7 @@ function adgRack(items){
     setTimeout(function () { $('wk').textContent = 'proceso: ' + TP.workerMode; }, 800);
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function (e) { R.step('Sin service worker: ' + e.message); });
   })();
-  TP._state = S; TP._wave = wave; TP._padBufs = function () { return padBufs; }; TP._inst = function () { return { list: INSTL, loaded: INST }; }; TP._padsFor = padsFor; TP._planPad = planPad;
+  TP._state = S; TP._wave = wave; TP._padBufs = function () { return padBufs; }; TP._inst = function () { return { list: INSTL, loaded: INST }; }; TP._padsFor = padsFor; TP._planPad = planPad; TP._renderPadRaw = renderPadRaw; TP._ensureInst = ensureInst;
 })();
 
 </script>
