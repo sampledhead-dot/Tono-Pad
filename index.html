@@ -717,7 +717,7 @@ body[data-o=A] #bkTitle{color:var(--acc)}body[data-o=B] #bkTitle{color:var(--vio
 (function (root) {
   'use strict';
   var TP = root.TP = root.TP || {};
-  TP.VERSION = 'v26.12.90';
+  TP.VERSION = 'v26.12.91';
   TP.APP = 'TonoPad';
 
   var logs = [], timeline = [], t0 = Date.now(), stage = { where: 'inicio', stage: 'carga de la app', progress: 0 }, provider = null, lastAuto = 0, lastErr = null;
@@ -6005,6 +6005,7 @@ function adgRack(items){
   // ------------------------------------------------------------ 6 · exportar
   function safe(n) { return n.replace(/#/g, 's'); }
   function saveBlob(u8, name, type) {
+    if (type === 'application/zip' && !/\.zip$/i.test(name)) type = 'application/octet-stream';
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8], { type: type })); a.download = name;
     document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   }
