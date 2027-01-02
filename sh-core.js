@@ -1041,7 +1041,7 @@
     spb: { name: 'Sample Pack Builder', ls: [], cols: [Object.assign({}, byName, { c: 'proj', db: 'spb-projects', st: 'p', kp: 'name', stores: { p: 'name' }, ok: all })] },
     splive: { name: 'SP Live Head', ls: [], cols: [Object.assign({}, byId, { c: 'proj', db: 'splivehead', st: 'projects', kp: 'id', stores: { projects: 'id' }, ok: all })] },
     mpchead: { name: 'MPC-Head', ls: [], cols: [Object.assign({}, byId, { c: 'proj', db: 'mpchead', st: 'projects', kp: 'id', stores: { projects: 'id' }, ok: all })] },
-    darkhead: { name: 'DarkHead', ls: ['darkhead.lib', 'darkhead.rep'], cols: [{ c: 'proj', db: 'darkhead', st: 'projects', kp: null, stores: { projects: null, packs: null }, ok: k => typeof k === 'string' && k.startsWith('p:'),
+    darkhead: { name: 'DarkHead', ls: ['darkhead.lib', 'darkhead.rep', 'darkhead.songs'], cols: [{ c: 'proj', db: 'darkhead', st: 'projects', kp: null, stores: { projects: null, packs: null }, ok: k => typeof k === 'string' && k.startsWith('p:'),
       title: k => k.slice(2), key: (k, t) => 'p:' + t, name: (v, t) => { if (v && v.S) v.S = Object.assign({}, v.S, { name: t }); },
       parts: (k, v) => { const S = v && v.S || {}, ids = new Set(); if (S.ref && S.ref.id) ids.add(S.ref.id); (S.voces || []).forEach(x => x && x.id && ids.add(x.id)); return [...ids].map(i => ['projects', 'ref:' + i]); } }] },
     pockethead: { name: 'PocketHead', ls: ['pockethead.library'], cols: [] },
@@ -1276,7 +1276,7 @@
     const M = x => { const m = new Map(); if (Array.isArray(x)) x.forEach(v => m.set(nk(v), v)); else if (isObj(x)) for (const k in x) m.set(k, x[k]); return m; }, O = M(o), A = M(a), B = M(b), out = new Map(), J = x => x === undefined ? '' : JSON.stringify(x);
     for (const k of new Set([...A.keys(), ...B.keys()])) { const x = A.get(k), y = B.get(k), z = O.get(k);
       if (J(x) === J(y) || J(y) === J(z)) { if (x !== undefined) out.set(k, x); } else if (J(x) === J(z)) { if (y !== undefined) out.set(k, y); }
-      else if (x === undefined) out.set(k, y); else { out.set(k, x); if (y !== undefined && (isObj(y) || !arr)) { const cp = s => s + ' (' + L('copia', 'copy') + ')'; if (!arr) { if (isObj(y)) out.set(cp(k), y); } else { const f = ['n', 'name', 'nombre', 'title'].find(q => typeof y[q] === 'string'); if (f) { const c = Object.assign({}, y, { [f]: cp(y[f]) }); if (c.id != null) c.id = c.id + '-c'; out.set(nk(c), c); } } } } }
+      else if (x === undefined) out.set(k, y); else if (!arr && Array.isArray(x) && Array.isArray(y)) out.set(k, merge3(z, x, y)); else { out.set(k, x); if (y !== undefined && (isObj(y) || !arr)) { const cp = s => s + ' (' + L('copia', 'copy') + ')'; if (!arr) { if (isObj(y)) out.set(cp(k), y); } else { const f = ['n', 'name', 'nombre', 'title'].find(q => typeof y[q] === 'string'); if (f) { const c = Object.assign({}, y, { [f]: cp(y[f]) }); if (c.id != null) c.id = c.id + '-c'; out.set(nk(c), c); } } } } }
     return arr ? [...out.values()] : Object.fromEntries(out);
   }
   async function syncLists(app) {
